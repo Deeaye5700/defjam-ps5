@@ -715,6 +715,12 @@ int pc_settings_init(void)
             if (!getenv("RECOMP_TEXT_SHARPEN"))
                 _putenv_s("RECOMP_TEXT_SHARPEN", recomp_settings_get("display", "sharp_text", 1) ? "4" : "0");
             ps5_text_prepare(1);
+            {
+                /* [ps5 port] FFNY Studio fighters: the composed files in mods/content-files (content_files.h).
+                 * After ps5_text_prepare, so its misc.viv override stays in the chain. */
+                extern int content_files_start(const char *dir);
+                content_files_start(NULL);
+            }
         }
 #endif
         if (!getenv("RECOMP_TEXTURE_PACKS")) {
