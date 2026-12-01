@@ -43,6 +43,7 @@ extern "C" {
 #include "input_host.h"
 #include "input_map.h"
 }
+#include "fighter_banks.h"      // [ps5 port] FFNY Studio fighters: the MORE cell's list (FFNY Online, by sweeax-exe)
 #include "pc_input.h"
 #include "pc_settings.h"
 #include "pc_ui.h"
@@ -1499,6 +1500,110 @@ bool g_overlay_off = false;
 int g_guard_frames = -1;            // frames drawn since the marker was written; -1 none written
 #endif
 
+// ---- [ps5 port] the fighter list behind the select grid's MORE cell ----------------------------------
+// FFNY Online (github.com/sweeax-exe/ffny-online, by sweeax-exe) opens a paged "community window" when MORE is
+// picked on a select screen (online_screen.cpp, community_ui.inc). Its own drawing kit is not part of this port,
+// so this is the same flow in plain Dear ImGui for the DualSense: fighter_banks_take_window says MORE was picked
+// for a slot, the list shows every Studio fighter, CROSS binds the slot to the one picked (fighter_banks_bind),
+// CIRCLE keeps the first fighter MORE gave the slot.
+struct FighterList {
+    bool open = false;
+    int slot = 0, sel = 0;
+    UiTick opened = 0;
+    bool scroll = false;
+};
+FighterList g_fl;
+
+bool fighter_list_take_request()
+{
+    int slot;
+    if (!fighter_banks_take_window(&slot)) return false;
+    g_fl = FighterList();
+    g_fl.open = true;
+    g_fl.slot = slot;
+    g_fl.opened = ui_ticks();
+    g_fl.scroll = true;
+    const FighterBanksEntry *bound = fighter_banks_bound(slot);
+    for (int i = 0; bound && i < fighter_banks_count(); i++)
+        if (fighter_banks_at(i)->id == bound->id) g_fl.sel = i;
+    fprintf(stderr, "[BANKS] fighter list: slot %d, %d fighters, on %d\n", slot, fighter_banks_count(), g_fl.sel);
+    return true;
+}
+
+// Draws the list; true when it closed this frame (picked or backed out).
+bool fighter_list_draw(const ImVec2 &display)
+{
+    int n = fighter_banks_count();
+    if (n <= 0) {
+        fprintf(stderr, "[BANKS] fighter list: no fighters loaded, closed\n");
+        return true;
+    }
+    if (g_fl.sel >= n) g_fl.sel = n - 1;
+    bool settled = ui_ticks() - g_fl.opened > 300;      // not the CROSS that picked MORE
+    int picked = -1;
+    bool back = false;
+
+    float pw = display.x * 0.42f, ph = display.y * 0.80f;
+    if (pw < 420) pw = display.x * 0.9f;
+    ImGui::SetNextWindowPos(ImVec2((display.x - pw) / 2, (display.y - ph) / 2), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.96f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoNav;
+    ImGui::Begin("##fighterlist", nullptr, flags);
+    ImGui::TextUnformatted("MORE FIGHTERS");
+    ImGui::SameLine();
+    ImGui::TextDisabled("  %d  (player slot %d)", n, g_fl.slot + 1);
+    ImGui::Separator();
+
+    if (settled) {
+        auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, true); };
+        if (pressed(ImGuiKey_GamepadDpadDown) || pressed(ImGuiKey_GamepadLStickDown) || pressed(ImGuiKey_DownArrow))
+            { g_fl.sel = (g_fl.sel + 1) % n; g_fl.scroll = true; }
+        if (pressed(ImGuiKey_GamepadDpadUp) || pressed(ImGuiKey_GamepadLStickUp) || pressed(ImGuiKey_UpArrow))
+            { g_fl.sel = (g_fl.sel + n - 1) % n; g_fl.scroll = true; }
+        if (pressed(ImGuiKey_GamepadR1) || pressed(ImGuiKey_GamepadDpadRight) || pressed(ImGuiKey_PageDown))
+            { g_fl.sel = g_fl.sel + 10 < n ? g_fl.sel + 10 : n - 1; g_fl.scroll = true; }
+        if (pressed(ImGuiKey_GamepadL1) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_PageUp))
+            { g_fl.sel = g_fl.sel >= 10 ? g_fl.sel - 10 : 0; g_fl.scroll = true; }
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false))
+            picked = g_fl.sel;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            back = true;
+    }
+
+    float foot = ImGui::GetTextLineHeightWithSpacing() * 1.6f;
+    ImGui::BeginChild("##fighters", ImVec2(0, -foot), false, ImGuiWindowFlags_NoNav);
+    for (int i = 0; i < n; i++) {
+        const FighterBanksEntry *e = fighter_banks_at(i);
+        if (!e) continue;
+        char label[64];
+        snprintf(label, sizeof label, "%s##f%d", e->name[0] ? e->name : "(no name)", e->id);
+        if (ImGui::Selectable(label, i == g_fl.sel)) { g_fl.sel = i; picked = i; }
+        if (i == g_fl.sel && g_fl.scroll) { ImGui::SetScrollHereY(0.5f); g_fl.scroll = false; }
+    }
+    ImGui::EndChild();
+    ImGui::Separator();
+    ImGui::TextDisabled("CROSS pick    CIRCLE back    L1/R1 page");
+    ImGui::End();
+
+    if (picked >= 0) {
+        const FighterBanksEntry *e = fighter_banks_at(picked);
+        int ok = e ? fighter_banks_bind(g_fl.slot, e->id) : 0;
+        fprintf(stderr, "[BANKS] fighter list: slot %d takes %d (%s)%s\n", g_fl.slot, e ? e->id : -1,
+                e ? e->name : "?", ok ? "" : " - refused");
+        g_fl.open = false;
+        return true;
+    }
+    if (back) {
+        fprintf(stderr, "[BANKS] fighter list: back (slot %d keeps what MORE gave it)\n", g_fl.slot);
+        g_fl.open = false;
+        return true;
+    }
+    return false;
+}
+
 // Asked once a frame whether to draw: this is where the hotkey and the pad chord are looked for.
 int overlay_active(void *)
 {
@@ -1522,7 +1627,10 @@ int overlay_active(void *)
     ui_lock();
     bool toggled = g_toggle.exchange(false);
     if (!ui_capturing() && !g_chords.empty() && pad_toggle_pressed()) toggled = true;
+    if (toggled && g_fl.open) toggled = false;     // the fighter list closes with CIRCLE, not the menu chord
     if (toggled) set_open(!g_open.load());
+    // [ps5 port] MORE on a select screen: the fighter list takes the pad until a fighter is picked
+    if (!g_open.load() && !g_fl.open && fighter_list_take_request()) set_open(true);
     bool open = g_open.load();
     ui_unlock();
     bool border = border_tick();
@@ -1656,6 +1764,16 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
         ImGui::SetNextWindowFocus();
     }
     ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    if (g_fl.open) {
+        // [ps5 port] the MORE fighter list (FFNY Studio fighters) instead of the settings
+        bg->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 160));
+        bool done = fighter_list_draw(io.DisplaySize);
+        ImGui::Render();
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)f->command_buffer);
+        if (done) set_open(false);
+        ui_unlock();
+        return;
+    }
 #if defined(__PROSPERO__)
     // [ps5 port] A narrower panel over a darker game: a pause screen, not a dialog.
     bg->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 175));

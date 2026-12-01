@@ -31,6 +31,10 @@
 #include "recomp/gen/recomp_types.h"
 #include "hooks/save_compat.h"
 #include "hooks/test_observations.h"
+/* [ps5 port] FFNY Studio fighters: FFNY Online's community-fighter code (sweeax-exe) and the composed files. */
+#include "hooks/new_fighter_places.h"
+#include "hooks/new_fighters.h"
+#include "hooks/fighter_banks.h"
 
 /* Read-only probes use the lifter's universal entry hooks. They do not alter
  * guest registers, stack, memory or the generated body. Off in normal play. */
@@ -66,7 +70,96 @@ void sub_00087700_enter(void)
             fighters++;
     nv2a_ws_hud_heartbeat(fighters >= 3);
 }
-void sub_001A4D90_enter(void) { defjam_test_match_start(); }
+void sub_001A4D90_enter(void)
+{
+    new_fighters_fight_setup();     /* [ps5 port] a new fighter's style combination (src/hooks/new_fighters.c) */
+    defjam_test_match_start();
+}
+
+/* ---- [ps5 port] FFNY Studio fighters ---------------------------------------------------------------------------
+ * The game-side hooks of FFNY Online's community fighters (github.com/sweeax-exe/ffny-online, src/recomp_manual.c,
+ * by sweeax-exe), the same guest addresses: both ports lift the same USA Xbox default.xbe (config/dump-manifest.json).
+ * The _enter hooks and the _gen wrappers need a re-lift (scripts/recomp) after this file changes. */
+
+/* The fight's Blazins (sub_001A4D90 tail-jumps here once the records spawned): a new fighter on its template's
+ * moves gets its own four Blazins in its record before the body registers them. */
+void sub_001A8180_enter(void) { new_fighters_blazins(); }
+/* The match's speech set-up queues each slot's voice banks here: a new fighter's own voice number goes into its
+ * row first, so the banks, the intro and the extro are its own (fighter_voice.h). Audio only. */
+void sub_0003DB00_enter(void) { new_fighters_voice(); }
+/* sub_0003E170 (cdecl (match set-up), returns al): the speech set-up itself. On a Rematch it writes the rows again
+ * with the stock voices and keeps the loaded banks, with no sub_0003DB00: the own voices go back in after it. */
+extern void sub_0003E170_gen(void);
+void sub_0003E170(void)
+{
+    new_fighters_voice_setup(0);
+    sub_0003E170_gen();
+    new_fighters_voice_setup(1);
+}
+/* A bank line's place in its .dat (cdecl: bank header, entry index, out offset, out size): which line of which
+ * voice plays (RECOMP_SPEECH_LOG=1; always for a new fighter's own voice). */
+void sub_001393F0_enter(void) { new_fighters_speech_line(MEM32(g_esp + 4), MEM32(g_esp + 8)); }
+/* The APT movie loader (archive, name, &apt, &const): a bank's select/versus picture loads as its fighter's. */
+void sub_001810B0_enter(void) { fighter_banks_movie_load(g_esp + 8); }
+
+/* The unlocked-fighter and unlocked-venue sets of the game's global record ({capacity, count, &saved count,
+ * &ids}: 80 fighters, 30 venues) have no room check: the insert (sub_00016810, thiscall, one argument: a pointer to
+ * the id) writes past a full set. Each new fighter is one more Character row, so unlock_all or a story reward with
+ * more than five of them wrote over the song store (a crash at the main menu, FFNY Online 2026-11-15). An insert
+ * into a full set is refused; a new fighter's id in a full fighter set makes room for a stock fighter's. */
+static void id_set_full(uint32_t set, uint32_t id)
+{
+    static unsigned refused;
+    refused++;
+    if (refused <= 4 || (refused & (refused - 1)) == 0)
+        fprintf(stderr, "[SETS] the set at %08X holds %u of %u ids: id %08X left out (%u so far)\n", set,
+                MEM32(set + 4), MEM32(set), id, refused);
+}
+static int id_set_make_room(uint32_t set, uint32_t id)
+{
+    uint32_t count = MEM32(set + 4), ids = MEM32(set + 0xC), saved = MEM32(set + 8), i, j;
+    if (id >> 24 != 7u || new_fighter_row(id & 0x7FFFFFu) || !ids || count > MEM32(set))
+        return 0;
+    for (i = count; i-- > 0;) {
+        uint32_t v = MEM32(ids + 4 * i);
+        if (v >> 24 != 7u || !new_fighter_row(v & 0x7FFFFFu))
+            continue;
+        for (j = i; j + 1 < count; j++)
+            MEM32(ids + 4 * j) = MEM32(ids + 4 * (j + 1));
+        MEM32(ids + 4 * (count - 1)) = 0xFFFFFFFFu;
+        MEM32(set + 4) = count - 1;
+        if (saved)
+            MEM32(saved) = count - 1;
+        fprintf(stderr, "[SETS] the fighter set was full: new fighter id %08X made room for %08X\n", v, id);
+        return 1;
+    }
+    return 0;
+}
+extern void sub_00016810_gen(void);
+void sub_00016810(void)
+{
+    uint32_t set = g_ecx;
+    if (MEM32(set + 4) >= MEM32(set) && !id_set_make_room(set, MEM32(MEM32(g_esp + 4)))) {
+        id_set_full(set, MEM32(MEM32(g_esp + 4)));
+        g_esp += 8;     /* ret 4: the return address and the id pointer */
+        return;
+    }
+    sub_00016810_gen();
+}
+/* The database's record lookup (sub_000BE760: thiscall on the database, (out, item ID, 0), ret 12; out[0] the
+ * record): a bank row of a slot bound to a community fighter beyond the places answers with that fighter's record,
+ * so everything the match reads from the row is the fighter's (src/hooks/fighter_bank_hooks.c). */
+extern void sub_000BE760_gen(void);
+void sub_000BE760(void)
+{
+    uint32_t database = g_ecx, output = MEM32(g_esp + 4), caller = MEM32(g_esp), record, bound;
+    sub_000BE760_gen();
+    if (output < 0x10000u) return;
+    record = MEM32(output);
+    bound = fighter_banks_record(database, record, caller);
+    if (bound != record) MEM32(output) = bound;
+}
+/* ---- end of the FFNY Studio fighter hooks --------------------------------------------------------------------- */
 void sub_001BC690_enter(void) { defjam_test_rng(g_esp); }
 void sub_001AD220_enter(void) { defjam_test_ai_seed(g_esp); }
 /* The seeding routine every generator of this kind goes through (thiscall). */
@@ -506,11 +599,40 @@ static void funccall_hook(void)
         text[i] = c;
     }
     text[i] = 0;
+    /* [ps5 port] A ControllerSetup / ControllerSelect with a community fighter beyond the places (an own Studio
+     * fighter, 60000 and up) reaches the game with the slot's bank (src/hooks/fighter_bank_hooks.c). */
+    fighter_banks_funccall_before(text, sizeof text);
     if (printed++ < 4000)
         fprintf(stderr, "[FUNCCALL] %s\n", text);
     xbox_NoteAnchorEvent(text);
     defjam_unlock_all_on_funccall(text);   /* RECOMP_UNLOCK_ALL, src/patches/dev_unlock.c */
     sub_00068BA0();
+    fighter_banks_funccall_after(text);    /* [ps5 port] the loading/versus/result screens name a bank's fighter */
+    new_fighters_after_funccall(text);     /* [ps5 port] new fighters in cells of their own (ends the list build) */
+}
+
+/* [ps5 port] One front-end command, as the Flash side would send it, on the game thread (from FFNY Online's
+ * recomp_manual.c; new_fighters.c asks Game.GetNextFighter() through it). cdecl: the argument and a dummy return
+ * address are pushed below the current stack, the string above the callee's frame. Returns the guest address of
+ * the result string, or 0. */
+unsigned int defjam_fe_call(const char *command)
+{
+    char bound[192];
+    uint32_t sp0 = g_esp, n, s, i;
+    if (fighter_banks_before_call(command, bound, sizeof bound)) {
+        fprintf(stderr, "[BANKS] host call %s runs as %s\n", command, bound);
+        command = bound;
+    }
+    n = (uint32_t)strlen(command) + 1;
+    s = (sp0 - 0x40u - n) & ~3u;
+    for (i = 0; i < n; i++)
+        MEM8(s + i) = (uint8_t)command[i];
+    g_esp = s;
+    PUSH32(g_esp, s);
+    PUSH32(g_esp, 0x00000000u);
+    sub_00068BA0();
+    g_esp = sp0;
+    return g_eax;
 }
 
 /* ---- Trace chosen functions, by guest address --------------------------
@@ -651,6 +773,13 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
         return trace_sleep_caller;
     if (xbox_va == 0x00068BA0u)
         return funccall_hook;
+    /* [ps5 port] FFNY Studio fighters (src/hooks/new_fighters.c, from FFNY Online) */
+    if (xbox_va == 0x000480E0u)         /* Game.GetNextFighter: new fighters in cells of their own */
+        return new_fighters_get_next;
+    if (xbox_va == 0x00054420u)         /* Unlock.GetCharacterList: stock fighters only */
+        return new_fighters_unlock_list;
+    if (xbox_va == 0x000546B0u)         /* Unlock.GetGlobalCharUnlockInfo: the same count */
+        return new_fighters_unlock_info;
     if (xbox_va == 0x00046E40u) {   /* Game.StartGame, src/patches/dev_unlock.c */
         extern recomp_func_t defjam_start_game_hook(void);
         recomp_func_t w = defjam_start_game_hook();
