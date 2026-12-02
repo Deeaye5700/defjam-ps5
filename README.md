@@ -16,13 +16,11 @@ Custom fighter support from FFNY Studio. Fighters you make in FFNY Studio load o
 Watch mode.
 Tag team crash fix for custom fighters. Custom fighters no longer crash the game in tag team matches.
 
-The custom fighter system is a port of FFNY Online by sweeax, a fork of Vlad Yanhursky's DefJamFFNY-recomp. FFNY Online's fighter code, and the FFNY Studio content it builds, is what makes this work. Go and check out sweeax's project.
+The custom fighter system is a port of FFNY Online by sweeax, a fork of Vlad Yanhursky's DefJamFFNY-recomp. FFNY Online's fighter code, and the FFNY Studio content it builds, is what makes this work. Go and check out sweeax's project , added by deeaye 
 
-Get it on RecompStore
+NOT ON RECOMP STORE ATM , DOWNLOAD AND INSTALL FROM HERE
 
-The easiest way to play is RecompStore. It installs the app, helps you set up your own game files and keeps it up to date.
 
-Get it on RecompStore
 
 What's in it
 The original Xbox game recompiled to run natively on the PS5, at 60 fps
