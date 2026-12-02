@@ -661,7 +661,7 @@ int new_fighter_template(int fe_id)
 
 #define LIST_MAX 256
 #define TEXT_MAX 160
-#define SHELF_MAX 30            /* community fighters beyond the places in the grid (the shelf); the rest by MORE */
+#define SHELF_MAX 120           /* all community fighters directly on the select grid */
 #define SHELF_TEST_MAX 160      /* RECOMP_TEST_SHELF's limit (LIST_MAX: 75 stock + 160 + MORE fit) */
 static char g_list[LIST_MAX][TEXT_MAX];
 static int g_list_n, g_list_pos, g_serving;
@@ -819,11 +819,15 @@ static void rebuild_list(void)
                 snprintf(g_list[g_list_n++], TEXT_MAX, "%s", add);
         }
         if (fighter_banks_count() > m) {
-            char add[TEXT_MAX];
+            int mi;
             const FighterBanksEntry *e = fighter_banks_at(0);
-            if (cell_from_template(raw, n, e->template_fe_id, NF_MORE_ID, e->words, add))
-                snprintf(g_list[g_list_n++], TEXT_MAX, "%s", add);
+            for (mi = 0; mi < 4 && g_list_n < LIST_MAX; mi++) {
+                char add[TEXT_MAX];
+                if (cell_from_template(raw, n, e->template_fe_id, NF_MORE_ID - mi, e->words, add))
+                    snprintf(g_list[g_list_n++], TEXT_MAX, "%s", add);
+            }
         }
+
         if (m) {
             static int told_shelf;
             if (told_shelf++ < 6)

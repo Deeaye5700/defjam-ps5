@@ -20,6 +20,8 @@ size_t pc_ui_settings(RecompSetting *out, size_t max)
     ADD("launcher", "skip", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, "RECOMP_NO_LAUNCHER", 0,
         "Skip the launcher and start the game at once. Hold Shift while the game starts, start it with "
         "--launcher, or turn this off in the in-game overlay to see the launcher again.");
+    ADD("game", "watch_mode", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, NULL, 0,
+        "Turn Player 1 into a CPU fighter so every fight is AI vs. AI. Press Start in a fight to pause or exit.");
     ADD("debug", "unlock_all", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, "RECOMP_UNLOCK_ALL", RECOMP_SETTING_RESTART,
         "Debug: every fighter and venue is available on any profile, through the developers' own unlock "
         "routine in the game. Meant for testing; it changes the profile in memory and asks the game to save "

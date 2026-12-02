@@ -174,8 +174,20 @@ int fighter_banks_picture_name(const char *name, const int *bank_to_id, char *ou
     num = base + pre;
     if (!isdigit((unsigned char)*num)) return 0;
     n = (int)strtol(num, &end, 10);
-    b = n - plus - FB_FIRST_BANK;
-    if (b < 0 || b >= FB_BANKS || bank_to_id[b] < FB_FIRST_LOGICAL) return 0;
+    {
+        int raw_id = n - plus;
+        if (raw_id >= FB_MORE_ID - 3 && raw_id <= FB_MORE_ID)
+            b = FB_MORE_ID - raw_id;
+        else
+            b = raw_id - FB_FIRST_BANK;
+    }
+    if (b < 0 || b >= FB_BANKS) return 0;
+    if (bank_to_id[b] < FB_FIRST_LOGICAL) {
+        int raw_id = n - plus;
+        if (raw_id >= FB_MORE_ID - 3 && raw_id <= FB_MORE_ID)
+            return snprintf(out, out_size, "%.*s%d%s", (int)(num - name), name, 48 + plus, end) < (int)out_size;
+        return 0;
+    }
     if (*end && *end != '_' && *end != '.' && !isalpha((unsigned char)*end)) return 0;
     if (snprintf(out, out_size, "%.*s%d%s", (int)(num - name), name, bank_to_id[b] + plus, end) >= (int)out_size)
         return 0;

@@ -1218,7 +1218,7 @@ int host_posix_run(int (*game_main)(void))
     snprintf(log, sizeof log, "%s/logs/defjam.log.err", root);
     log_to_file(log, stderr);
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
-    setvbuf(stderr, NULL, _IOFBF, 1 << 16);
+    setvbuf(stderr, NULL, _IONBF, 0);
     fprintf(stderr, "[PS5] Def Jam: Fight for NY (PS5) starting in %s\n", root);
     (fflush)(stderr);
     /* The heartbeat and early crash reports go to their own file, written
