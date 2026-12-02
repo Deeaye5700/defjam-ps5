@@ -1506,6 +1506,8 @@ int g_guard_frames = -1;            // frames drawn since the marker was written
 // so this is the same flow in plain Dear ImGui for the DualSense: fighter_banks_take_window says MORE was picked
 // for a slot, the list shows every Studio fighter, CROSS binds the slot to the one picked (fighter_banks_bind),
 // CIRCLE keeps the first fighter MORE gave the slot.
+#include "fighter_portraits_ui.inc"
+
 struct FighterList {
     bool open = false;
     int slot = 0, sel = 0;
@@ -1543,7 +1545,7 @@ bool fighter_list_draw(const ImVec2 &display)
     int picked = -1;
     bool back = false;
 
-    float pw = display.x * 0.42f, ph = display.y * 0.80f;
+    float pw = display.x * 0.56f, ph = display.y * 0.80f;
     if (pw < 420) pw = display.x * 0.9f;
     ImGui::SetNextWindowPos(ImVec2((display.x - pw) / 2, (display.y - ph) / 2), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
@@ -1567,14 +1569,17 @@ bool fighter_list_draw(const ImVec2 &display)
             { g_fl.sel = g_fl.sel + 10 < n ? g_fl.sel + 10 : n - 1; g_fl.scroll = true; }
         if (pressed(ImGuiKey_GamepadL1) || pressed(ImGuiKey_GamepadDpadLeft) || pressed(ImGuiKey_PageUp))
             { g_fl.sel = g_fl.sel >= 10 ? g_fl.sel - 10 : 0; g_fl.scroll = true; }
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false))
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false))
             picked = g_fl.sel;
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             back = true;
     }
 
     float foot = ImGui::GetTextLineHeightWithSpacing() * 1.6f;
-    ImGui::BeginChild("##fighters", ImVec2(0, -foot), false, ImGuiWindowFlags_NoNav);
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    float right_w = avail_w * 0.52f;
+    if (right_w < 190.0f) right_w = 190.0f;
+    ImGui::BeginChild("##fighters", ImVec2(avail_w - right_w - 12.0f, -foot), false, ImGuiWindowFlags_NoNav);
     for (int i = 0; i < n; i++) {
         const FighterBanksEntry *e = fighter_banks_at(i);
         if (!e) continue;
@@ -1584,8 +1589,20 @@ bool fighter_list_draw(const ImVec2 &display)
         if (i == g_fl.sel && g_fl.scroll) { ImGui::SetScrollHereY(0.5f); g_fl.scroll = false; }
     }
     ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::BeginChild("##fighterpreview", ImVec2(0, -foot), false, ImGuiWindowFlags_NoNav);
+    ImVec2 puv0, puv1;
+    ImVec2 r_avail = ImGui::GetContentRegionAvail();
+    float pic_sz = r_avail.x < r_avail.y ? r_avail.x : r_avail.y;
+    if (pic_sz > r_avail.x) pic_sz = r_avail.x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (r_avail.x - pic_sz) * 0.5f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (r_avail.y - pic_sz) * 0.5f);
+    if (fp_ensure_atlas() && fp_tile_uv(g_fl.sel, puv0, puv1))
+        ImGui::Image(g_fp_atlas.GetTexRef(), ImVec2(pic_sz, pic_sz), puv0, puv1);
+    ImGui::EndChild();
     ImGui::Separator();
-    ImGui::TextDisabled("CROSS pick    CIRCLE back    L1/R1 page");
+    ImGui::TextDisabled("SQUARE pick    CIRCLE back    L1/R1 page");
     ImGui::End();
 
     if (picked >= 0) {

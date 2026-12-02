@@ -1,3 +1,5 @@
+#include <ctype.h>
+#include <ctype.h>
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 sweeax-exe (FFNY Online) */
 /* The game side of the fighter banks (fighter_banks.h): the side file the game reads with its database, the
@@ -84,6 +86,30 @@ static void load(void)
                 g_bank_off[1], g_bank_off[2], g_bank_off[3]);
     free(side);
     free(sod);
+    /* [ps5 port] Inspect 1 Studio portrait SHPX header from screens.viv for the single-atlas portrait decoder */
+    if (g_ready && g_fb_n > 0) {
+        size_t sv_sz = 0; int sv_ov = 0;
+        uint8_t *sv = read_all("screens\\screens.viv", &sv_sz, &sv_ov);
+        if (sv && sv_sz > 32 && !memcmp(sv, "BIGF", 4)) {
+            uint32_t cnt = ((uint32_t)sv[8]<<24)|((uint32_t)sv[9]<<16)|((uint32_t)sv[10]<<8)|sv[11];
+            size_t pos = 16;
+            for (uint32_t i = 0; i < cnt && pos + 10 < sv_sz; i++) {
+                uint32_t eoff = ((uint32_t)sv[pos]<<24)|((uint32_t)sv[pos+1]<<16)|((uint32_t)sv[pos+2]<<8)|sv[pos+3];
+                uint32_t esz  = ((uint32_t)sv[pos+4]<<24)|((uint32_t)sv[pos+5]<<16)|((uint32_t)sv[pos+6]<<8)|sv[pos+7];
+                const char *en = (const char *)(sv + pos + 8);
+                size_t el = strlen(en);
+                if (strstr(en, "portrait") && strstr(en, "_2p.big") && eoff + esz <= sv_sz) {
+                    fprintf(stderr, "[BANKS] sample portrait entry: '%s' off=%u sz=%u bytes=%02X%02X%02X%02X %02X%02X%02X%02X\n",
+                            en, eoff, esz, sv[eoff], sv[eoff+1], sv[eoff+2], sv[eoff+3],
+                            sv[eoff+4], sv[eoff+5], sv[eoff+6], sv[eoff+7]);
+                    fflush(stderr);
+                    break;
+                }
+                pos += 8 + el + 1;
+            }
+        }
+        free(sv);
+    }
 }
 
 int fighter_banks_ready(void)
@@ -149,11 +175,15 @@ static int g_pick_bank[FB_BANKS];       /* the bank each pick took */
 static int select_bank(int thumb, int id)
 {
     int s, k, used;
+    if (id >= FB_MORE_ID - 3 && id <= FB_MORE_ID) {
+        int ms = FB_MORE_ID - id;
+        if (ms >= 0 && ms < FB_BANKS && g_bound[ms] >= 0) return ms;
+    }
     /* candidates: a bank bound to this fighter (MORE: to any, the window chose), the pick's own slot first */
     for (k = -1; k < FB_BANKS; k++) {
         s = k < 0 ? thumb : k;
         if (s < 0 || s >= FB_BANKS || g_bound[s] < 0) continue;
-        if (id != FB_MORE_ID && g_fb[g_bound[s]].id != id) continue;
+        if ((id < FB_MORE_ID - 3 || id > FB_MORE_ID) && g_fb[g_bound[s]].id != id) continue;
         for (used = 0; used < g_pick_n && used < FB_BANKS && g_pick_bank[used] != s; used++) {}
         if (k >= 0 && used < g_pick_n) continue;     /* a mirror's other bank is taken by an earlier pick */
         return s;
@@ -183,7 +213,7 @@ static int before_select(const char *command, char *out, size_t out_size)
         return fighter_banks_rewrite_select(command, replacement, out, out_size, NULL, NULL, NULL, NULL);
     }
     s = locked() ? -1 : select_bank(thumb, id);
-    e = id == FB_MORE_ID ? NULL : fighter_banks_find(id);
+    e = (id >= FB_MORE_ID - 3 && id <= FB_MORE_ID) ? NULL : fighter_banks_find(id);
     if (s >= 0) {
         replacement = FB_FIRST_BANK + s;
         fprintf(stderr, "[BANKS] team pick %d (position %d): community fighter %d \"%s\" as bank %d\n", thumb, pos,
@@ -198,6 +228,8 @@ static int before_select(const char *command, char *out, size_t out_size)
     return fighter_banks_rewrite_select(command, replacement, out, out_size, NULL, NULL, NULL, NULL);
 }
 
+static int g_slot_more_used[FB_BANKS];
+
 int fighter_banks_before_call(const char *command, char *out, size_t out_size)
 {
     int slot = -1, id = -1, idx, replacement;
@@ -205,12 +237,15 @@ int fighter_banks_before_call(const char *command, char *out, size_t out_size)
     /* the select list is built from the rows themselves: a bound bank must not come out as its fighter there
      * (until the next command, or fighter_banks_call_done) */
     g_listing = !strcmp(command, "Game.ResetFighterList()");
+    if (g_listing || !strncmp(command, "Controller.ControllerSetup(-1,", 30))
+        memset(g_slot_more_used, 0, sizeof g_slot_more_used);
     if (!strncmp(command, "Controller.ControllerSelect(", 28)) return before_select(command, out, out_size);
     if (strncmp(command, "Controller.ControllerSetup(", 27)) return 0;
     if (!strncmp(command, "Controller.ControllerSetup(-1,", 30)) g_pick_n = 0;   /* a new set-up: no picks yet */
     fighter_banks_rewrite_setup(command, -1, out, out_size, &slot, &id);
     if (slot < 0 || slot >= FB_BANKS) return 0;
     if (id < FB_FIRST_LOGICAL) {
+        g_slot_more_used[slot] = 0;
         if (g_bound[slot] >= 0 && fighter_banks_index(id) != slot) {
             fprintf(stderr, "[BANKS] slot %d: feID %d, bank %d released (was %d \"%s\")\n", slot, id,
                     FB_FIRST_BANK + slot, g_fb[g_bound[slot]].id, g_fb[g_bound[slot]].name);
@@ -219,17 +254,26 @@ int fighter_banks_before_call(const char *command, char *out, size_t out_size)
         return 0;
     }
     idx = find_index(id);
-    if (id == FB_MORE_ID && g_ready && g_fb_n > 0 && !ffny_online_locked()) {
-        /* MORE: the slot holds the first fighter not on the shelf until the community window chooses */
-        int shelf[32], m = new_fighters_shelf(shelf, 30), i, k;
-        for (i = 0, idx = 0; i < g_fb_n; i++) {
-            for (k = 0; k < m && shelf[k] != g_fb[i].id; k++) {}
-            if (k == m) { idx = i; break; }
+    if (id >= FB_MORE_ID - 3 && id <= FB_MORE_ID && g_ready && g_fb_n > 0 && !ffny_online_locked()) {
+        if (g_slot_more_used[slot] && g_bound[slot] >= 0) {
+            /* CPU/player confirm after MORE already picked for this slot: keep bound fighter without re-opening */
+            idx = g_bound[slot];
+            id = g_fb[idx].id;
+        } else {
+            /* MORE: the slot holds the first fighter not on the shelf until the community window chooses */
+            int shelf[32], m = new_fighters_shelf(shelf, 30), i, k;
+            for (i = 0, idx = 0; i < g_fb_n; i++) {
+                for (k = 0; k < m && shelf[k] != g_fb[i].id; k++) {}
+                if (k == m) { idx = i; break; }
+            }
+            g_slot_more_used[slot] = 1;
+            g_window_slot = slot;
+            g_window_req = 1;
+            fprintf(stderr, "[BANKS] slot %d: MORE, the community window opens (%d fighters)\n", slot, g_fb_n);
+            id = g_fb[idx].id;
         }
-        g_window_slot = slot;
-        g_window_req = 1;
-        fprintf(stderr, "[BANKS] slot %d: MORE, the community window opens (%d fighters)\n", slot, g_fb_n);
-        id = g_fb[idx].id;
+    } else if (id < FB_MORE_ID - 3 || id > FB_MORE_ID) {
+        g_slot_more_used[slot] = 0;
     }
     e = idx >= 0 ? &g_fb[idx] : NULL;
     if (!e) {
@@ -377,6 +421,50 @@ static uint32_t name_copy(const char *text)
     return cache[used++].buf;
 }
 
+static int viv_has_portrait_swf(const char *swf_path)
+{
+    static char *names_buf = NULL;
+    static size_t names_len = 0;
+    static int inited = 0;
+    char key[160];
+    size_t i;
+    if (!inited) {
+        inited = 1;
+        size_t sz = 0; int ov = 0;
+        uint8_t *v = read_all("screens\\screens.viv", &sz, &ov);
+        if (v && sz > 32 && (!memcmp(v, "BIGF", 4) || !memcmp(v, "BIG4", 4))) {
+            uint32_t cnt = ((uint32_t)v[8]<<24)|((uint32_t)v[9]<<16)|((uint32_t)v[10]<<8)|v[11];
+            uint32_t dsz = ((uint32_t)v[12]<<24)|((uint32_t)v[13]<<16)|((uint32_t)v[14]<<8)|v[15];
+            if (dsz >= 16 && dsz <= sz && dsz <= 8u * 1024u * 1024u) {
+                names_buf = (char *)malloc(dsz + 1);
+                if (names_buf) {
+                    size_t pos = 16, out_p = 0;
+                    uint32_t idx;
+                    for (idx = 0; idx < cnt && pos + 9 < dsz; idx++) {
+                        const char *nm = (const char *)(v + pos + 8);
+                        size_t nl = strlen(nm);
+                        pos += 8 + nl + 1;
+                        names_buf[out_p++] = '|';
+                        for (i = 0; i < nl && out_p + 2 < dsz; i++)
+                            names_buf[out_p++] = (nm[i] == '\\') ? '/' : (char)tolower((unsigned char)nm[i]);
+                    }
+                    names_buf[out_p++] = '|';
+                    names_buf[out_p] = 0;
+                    names_len = out_p;
+                }
+            }
+        }
+        free(v);
+    }
+    if (!names_buf || !names_len) return 1;
+    key[0] = '|';
+    for (i = 0; i + 2 < sizeof key && swf_path[i]; i++)
+        key[i + 1] = (swf_path[i] == '\\') ? '/' : (char)tolower((unsigned char)swf_path[i]);
+    key[i + 1] = '|';
+    key[i + 2] = 0;
+    return strstr(names_buf, key) != NULL;
+}
+
 void fighter_banks_movie_load(uint32_t name_arg)
 {
     static unsigned told;
@@ -392,12 +480,47 @@ void fighter_banks_movie_load(uint32_t name_arg)
     for (i = 0; i < sizeof name - 1 && MEM8(p + i); i++) name[i] = (char)MEM8(p + i);
     name[i] = 0;
     {
-        static int all = -1;
         static unsigned shown;
-        if (all < 0) all = getenv("RECOMP_BANKS_LOG_MOVIES") != NULL;
-        if (all && shown++ < 200) fprintf(stderr, "[BANKS] movie load: %s\n", name);
+        if (strstr(name, "portrait") || strstr(name, "thumb")) {
+            if (shown++ < 80) { fprintf(stderr, "[BANKS] movie load: %s\n", name); fflush(stderr); }
+        }
     }
-    if (!fighter_banks_picture_name(name, map, out, sizeof out) || !(buf = name_copy(out))) return;
+    if (!fighter_banks_picture_name(name, map, out, sizeof out)) {
+        /* Direct logical ID (1000+) on select grid: check if its SWF is in screens.viv; if missing, fall back to template */
+        const char *dig = name;
+        while (*dig && !isdigit((unsigned char)*dig)) dig++;
+        if (*dig) {
+            int raw_num = atoi(dig);
+            int plus = (strstr(name, "p_cf_") || strstr(name, "p_ml_") || strstr(name, "p_ct_")) ? 1 : 0;
+            int fid = raw_num - plus;
+            const FighterBanksEntry *fe = fid >= FB_FIRST_LOGICAL ? fighter_banks_find(fid) : NULL;
+            if (fe && !viv_has_portrait_swf(name)) {
+                snprintf(out, sizeof out, "%.*s%d%s", (int)(dig - name), name, fe->template_fe_id + plus,
+                         dig + strspn(dig, "0123456789"));
+                if ((buf = name_copy(out))) {
+                    if (told++ < 40) fprintf(stderr, "[BANKS] missing picture %s -> template %s\n", name, out);
+                    MEM32(name_arg) = buf;
+                }
+            }
+        }
+        return;
+    }
+    if (!viv_has_portrait_swf(out)) {
+        const char *dig = out;
+        while (*dig && !isdigit((unsigned char)*dig)) dig++;
+        if (*dig) {
+            int raw_num = atoi(dig);
+            int plus = (strstr(out, "p_cf_") || strstr(out, "p_ml_") || strstr(out, "p_ct_")) ? 1 : 0;
+            const FighterBanksEntry *fe = fighter_banks_find(raw_num - plus);
+            if (fe) {
+                char fb_out[192];
+                snprintf(fb_out, sizeof fb_out, "%.*s%d%s", (int)(dig - out), out, fe->template_fe_id + plus,
+                         dig + strspn(dig, "0123456789"));
+                snprintf(out, sizeof out, "%s", fb_out);
+            }
+        }
+    }
+    if (!(buf = name_copy(out))) return;
     if (told++ < 40) fprintf(stderr, "[BANKS] picture %s loads as %s\n", name, out);
     MEM32(name_arg) = buf;
 }

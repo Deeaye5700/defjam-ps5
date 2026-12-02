@@ -491,6 +491,10 @@ void page_game()
     slider_row("ui", "scale", "Menu size", "The size of this menu.", 10);
     info_row("open", "Open this menu", "Hold L3 + R3");
 
+    section("MATCH");
+    toggle_row("game", "watch_mode", "Watch mode (CPU vs. CPU)",
+               "Make Player 1 CPU-controlled so every fight is AI vs. AI. Press Start to pause or exit.");
+
     section("PROFILE");
     toggle_row("debug", "unlock_all", "Unlock all fighters and venues",
                "For testing. It changes your profile and saves it, so keep it off on a save you care about.");

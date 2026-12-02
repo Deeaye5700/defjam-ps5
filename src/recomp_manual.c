@@ -172,7 +172,31 @@ void sub_000AA300_enter(void) { defjam_test_draw(g_ecx, MEM32(g_esp)); }
 void sub_000AA340_enter(void) { defjam_test_draw(g_ecx, MEM32(g_esp)); }
 void sub_000DB870_enter(void) { defjam_test_crowd_update(); }
 /* The per-fighter pad reader: RECOMP_TEST_INPUT replaces what it is about to read. */
-void sub_001BAA00_enter(void) { defjam_test_input(MEM32(g_esp + 4)); }
+void sub_001BAA00_enter(void)
+{
+    uint32_t actor = MEM32(g_esp + 4);
+    if (actor == 0x003B92E0u) {
+        extern int recomp_settings_get(const char *section, const char *key, int fallback);
+        static int prev_w = -1;
+        int w = recomp_settings_get("game", "watch_mode", 0) ? 1 : 0;
+        if (w) {
+            MEM8(0x003B92E0u + 0x937u) |= 1u;
+            MEM8(0x003BF328u) = 1u;
+            /* Copy Slot 0 AI output (0x003BFA0C) into Slot 0 PAD_TABLE (0x003B8F48) */
+            MEM32(0x003B8F48u + 0x00u) = MEM32(0x003BFA0Cu + 0x00u);
+            MEM32(0x003B8F48u + 0x04u) = 0u;
+            MEM32(0x003B8F48u + 0x08u) = MEM32(0x003BFA0Cu + 0x04u);
+            MEM32(0x003B8F48u + 0x0Cu) = MEM32(0x003BFA0Cu + 0x08u);
+            MEM32(0x003B8F48u + 0x10u) = MEM32(0x003BFA0Cu + 0x0Cu);
+            MEM32(0x003B8F48u + 0x14u) = MEM32(0x003BFA0Cu + 0x10u);
+        } else if (prev_w == 1) {
+            MEM8(0x003B92E0u + 0x937u) &= ~1u;
+            MEM8(0x003BF328u) = 0u;
+        }
+        prev_w = w;
+    }
+    defjam_test_input(actor);
+}
 void sub_001A6A80_enter(void)
 {
     if (defjam_test_observations_enabled())
