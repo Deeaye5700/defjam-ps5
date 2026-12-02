@@ -7,10 +7,7 @@
 >
 > All the credit and all the love goes to him. Go star the original project and support it.
 
-## Get it on RecompStore
-The easiest way to play is **[RecompStore](https://recompstore.com)**. It installs the app, helps you set up your own game files and keeps it up to date.
-
-[![Get it on RecompStore](https://recompstore.com/assets/press/badge-dark.svg)](https://recompstore.com/game/PPSA92046)
+[![Get it on RecompStore](https://recompstore.com/assets/press/badge-dark.svg)](https://recompstore.com/game/PPSA92046) (NEW BUILD NOT AVAIABLE ON RECOMPSTORE HOPEFULLY HE ADDS IT AS AN UPDATE.... DOWNLOAD AND ADD TO YOUR PS5 HOMEBREW FOLDER HERE )
 
 ## What's in it
 - The original Xbox game recompiled to run natively on the PS5, at 60 fps
@@ -84,6 +81,9 @@ Frame generation adds a generated frame between every two real ones, so the game
 
 ## Building from source
 The full source is in this repository. Build instructions are in [ps5/README.md](ps5/README.md). You need your own copy of the game to build it, and nothing from the game is stored here.
+WHAT'S NEW IN THIS BUILD ?
+CUSTOM FIGHTER SUPPORT FOR UP TO 120 CHARS , CHARS MUST BE MADE THRU FFNY STUDIO AFTER MAKING YOUR CHARS COPY EVERYTHING FROM YOUR CONTENT-FILES IN THE MOD-MANAGER FOLDER ON YOUR PC TO THE CONTENT-FILES FOLDER INSIDE THE MODS FOLDER ON YOUR PS5.. THIS IS FOR DEF JAM FFNY ONLINE ONLY SWEAA'S BUILD... JUST THE CUSTOM FIGHTER SUPPORT ONLINE MAY BE ADDED LATER 
+ADDED WATCH MODE IN THE GAME MENU PRESS L3+R3 TO OPEN MENU AND TOGGLE WATCH MODE .. ALL CUSTOM CHARS HAVE THEIR OWN SQUARE ON SELECT SCREEN TESTED ON 13.60 BASE PS5 
 
 ## Credits
 - **[Vlad Yanhursky](https://github.com/vyanhursky)**: [DefJamFFNY-recomp](https://github.com/vyanhursky/DefJamFFNY-recomp), the recompilation and everything it does, which this port is built on
@@ -93,6 +93,7 @@ The full source is in this repository. Build instructions are in [ps5/README.md]
 - **[Nazky](https://github.com/Nazky)**: [ps5-plume-triangle](https://github.com/Nazky/ps5-plume-triangle), the PS5 Vulkan app setup this builds on
 - **[ps5-payload-dev](https://github.com/ps5-payload-dev)**: the PS5 payload SDK
 - [SDL3](https://github.com/libsdl-org/SDL), [Dear ImGui](https://github.com/ocornut/imgui), [glslang](https://github.com/KhronosGroup/glslang), [stb](https://github.com/nothings/stb), and the [Bebas Neue](https://fonts.google.com/specimen/Bebas+Neue) and [Oswald](https://fonts.google.com/specimen/Oswald) fonts
+- WATCH MODE, TEAM FIX , CUSTOM CHARS ADDED BY DEEAYE 
 - Thanks to everyone who played the test builds
 
 ## License
