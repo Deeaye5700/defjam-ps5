@@ -102,6 +102,5 @@ The code from DefJamFFNY-recomp and this port is under the [MIT License](LICENSE
 *An unofficial fan project, not affiliated with or endorsed by Electronic Arts, AKI, Def Jam Recordings, Microsoft or Sony. No game files are included.*
 
 ## Credits
-Designed by **Deeaye** (Deeaye5700) with **Claude** (Anthropic). Claude wrote the code, but it was built under Deeaye's direction:
-the plan, the testing on a real PS5, and the attention to detail all came from him.
-Special thanks to **Elripalda** and **sweeax-exe**: this port would not be possible without them. See [CREDITS.md](CREDITS.md).
+Designed by **Deeaye** (Deeaye5700). It was built under his direction: the plan, the testing on a real PS5, and the attention to detail all came from him.
+Special thanks to **Elripalda** and **Sweeax**: this port would not be possible without them. See [CREDITS.md](CREDITS.md).
