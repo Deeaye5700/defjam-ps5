@@ -194,6 +194,12 @@ if compgen -G "$port/ps5/assets/mods/custom/*.png" >/dev/null; then
     cp "$port"/ps5/assets/mods/custom/*.png "$app/mods/custom/"
     chmod 644 "$app"/mods/custom/*.png
 fi
+# [ps5 port] the fighters' pictures (the Towers page and the select grids read mods/portraits/<id>.png)
+if compgen -G "$port/ps5/assets/mods/portraits/*.png" >/dev/null; then
+    mkdir -p "$app/mods/portraits"
+    cp "$port"/ps5/assets/mods/portraits/*.png "$app/mods/portraits/"
+    chmod 644 "$app"/mods/portraits/*.png
+fi
 cp "$port/ps5/text/replace.txt" "$app/text/"
 mkdir -p "$app/GameData"
 cat > "$app/GameData/PUT GAME FILES HERE.txt" <<'TXT'

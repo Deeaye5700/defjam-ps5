@@ -13,8 +13,8 @@
 size_t pc_ui_settings(RecompSetting *out, size_t max)
 {
     size_t n = 0;
-    if (max < 8) return 0;
-    memset(out, 0, sizeof(*out) * 8);
+    if (max < 12) return 0;
+    memset(out, 0, sizeof(*out) * 12);
 
 #define ADD(...) do { RecompSetting s_ = { __VA_ARGS__ }; out[n++] = s_; } while (0)
     ADD("launcher", "skip", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, "RECOMP_NO_LAUNCHER", 0,
@@ -22,6 +22,11 @@ size_t pc_ui_settings(RecompSetting *out, size_t max)
         "--launcher, or turn this off in the in-game overlay to see the launcher again.");
     ADD("game", "watch_mode", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, NULL, 0,
         "Turn Player 1 into a CPU fighter so every fight is AI vs. AI. Press Start in a fight to pause or exit.");
+    ADD("game", "all_venues_all_modes", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, NULL, 0,
+        "Allow every stage (including story/special arenas) to be selectable in all Battle modes.");
+    ADD("game", "cpu_boost", RECOMP_SETTING_INT, 0, 0, 3, NULL, NULL, RECOMP_SETTING_RESTART,
+        "Make every CPU fighter fight at Hard or tougher, whatever difficulty is chosen: 1 = always Hard, "
+        "2 = 1.5x, 3 = 2x. Needs the ai_boost files in content-files. Takes effect after a restart.");
     ADD("debug", "unlock_all", RECOMP_SETTING_BOOL, 0, 0, 0, NULL, "RECOMP_UNLOCK_ALL", RECOMP_SETTING_RESTART,
         "Debug: every fighter and venue is available on any profile, through the developers' own unlock "
         "routine in the game. Meant for testing; it changes the profile in memory and asks the game to save "

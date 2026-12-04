@@ -83,12 +83,39 @@ static int find_entry(const char *name)
 extern void (*g_xbox_host_path_override)(char *host_path, size_t size);
 static void (*g_next_override)(char *host_path, size_t size);
 
+/* [ps5 port] "CPU strength boost": the menu picks which prebuilt AI archive the game is given.
+ * content-files/assets/ai/ai_boost1.viv (Hard), ai_boost2.viv (1.5x), ai_boost3.viv (2x), built by make_hard_ai.py.
+ * Off gives the game's own ai.viv, even when files.ini lists one. */
+extern int recomp_settings_get(const char *section, const char *key, int def);
+static int is_ai_archive(const char *p)
+{
+    static const char tail[] = "assets/ai/ai.viv";
+    size_t n = strlen(p), m = sizeof tail - 1;
+    return n >= m && same_text(p + n - m, tail) && (n == m || p[n - m - 1] == '/');
+}
+
 /* The runtime's last word on a host path the game opens (kernel_path.c): a listed file comes from content-files.
  * Anything else goes on to the override that was there before (ps5_text.c's misc.viv). */
 static void serve_content(char *host_path, size_t size)
 {
     size_t dn = strlen(g_dir);
     int i;
+    if (is_ai_archive(host_path) && strncmp(host_path, g_dir, dn) != 0) {
+        int level = recomp_settings_get("game", "cpu_boost", 0);
+        char alt[CF_PATH];
+        if (level >= 1 && level <= 3) {
+            int alen = snprintf(alt, sizeof alt, "%s/assets/ai/ai_boost%d.viv", g_dir, level);
+            if (alen > 0 && (size_t)alen < sizeof alt && (size_t)alen < size && exists(alt)) {
+                static unsigned told_ai;
+                if (told_ai++ < 4) fprintf(stderr, "[CONTENT] CPU boost %d: %s -> %s\n", level, host_path, alt);
+                snprintf(host_path, size, "%s", alt);
+                return;
+            }
+            fprintf(stderr, "[CONTENT] CPU boost %d: %s is missing, the game's own AI is used\n", level, alt);
+        }
+        if (g_next_override) g_next_override(host_path, size);
+        return;
+    }
     if (g_n && strncmp(host_path, g_dir, dn) != 0 && (i = find_entry(host_path)) >= 0
             && dn + 1 + strlen(g_files[i]) < size) {
         static unsigned told;
@@ -161,7 +188,7 @@ int content_files_start(const char *dir)
     fprintf(stderr, "[CONTENT] %s: %d of %d listed files served%s\n", g_dir, g_n, listed,
             missing ? " (copy the whole content-files folder: some are missing)" : "");
 #if !defined(_WIN32)
-    if (g_n) {
+    {   /* [ps5 port] always: the CPU boost needs no listed file */
         g_next_override = g_xbox_host_path_override;
         g_xbox_host_path_override = serve_content;
     }

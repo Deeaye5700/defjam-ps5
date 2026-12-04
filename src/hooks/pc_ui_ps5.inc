@@ -10,6 +10,11 @@
 
 #define PS5_PORT_VERSION "1.0.0"
 
+#include <string.h>
+#include "automatch.h"
+#include "towers.h"            // [ps5 port] offline Towers (sweeax-exe, FFNY Online)
+#include "online_data.h"
+
 namespace ps5ui {
 
 const ImU32 kAccent    = IM_COL32(226, 30, 38, 255);
@@ -21,8 +26,9 @@ const ImU32 kRowFocus  = IM_COL32(255, 255, 255, 22);
 const ImU32 kLine      = IM_COL32(255, 255, 255, 30);
 const ImU32 kAmber     = IM_COL32(255, 186, 64, 255);
 
-enum Page { VIDEO, CONTROLS, BUTTONS, GAME, PAGE_COUNT };
+enum Page { VIDEO, CONTROLS, BUTTONS, GAME, PAGE_COUNT, TOWERS };     // TOWERS is its own in-game screen, not a tab
 const char *const k_page_names[PAGE_COUNT] = { "VIDEO", "CONTROLS", "BUTTONS", "GAME" };
+bool g_tw_screen;               // the Towers screen (the ONLINE tile) is up: no settings tabs, no L1/R1 pages
 
 int g_page;
 bool g_focus_first = true;      // put the cursor on the page's first row
@@ -494,6 +500,32 @@ void page_game()
     section("MATCH");
     toggle_row("game", "watch_mode", "Watch mode (CPU vs. CPU)",
                "Make Player 1 CPU-controlled so every fight is AI vs. AI. Press Start to pause or exit.");
+    toggle_row("game", "all_venues_all_modes", "All stages in all modes",
+        "Enable every stage (including Crow's Office, Babylon, Chop Shop, Inferno, Subway) in every Battle mode.");
+
+    {
+        static const char *const boost_names[] = { "Off", "Hard", "1.5x", "2x" };
+        static const int boost_values[] = { 0, 1, 2, 3 };
+        choice_row("game", "cpu_boost", "CPU strength boost",
+                   "Every CPU fighter plays at Hard or tougher: more aggressive, better defence, stronger stats. "
+                   "Restart to apply.", boost_names, boost_values, 4);
+    }
+
+    {
+        // [ps5 port] Towers port, step 1: a One on One against the CPU, started without the menus.
+        bool pending = automatch_pending() != 0;
+        Row r = { "Start CPU match (test)", pending ? "Waiting for the menu" : "",
+                  "Press on the main menu, close this menu, then move the menu cursor a few times. Starts Doc vs. a CPU fighter "
+                  "at the default venue without the menus.", ROW_ACTION, false, 0.0f, pending };
+        if (row("automatch_test", r) == ROW_PRESS && !pending) {
+            AutoMatch m;
+            memset(&m, 0, sizeof m);
+            m.venue = 1; m.count = 2;
+            m.fighter[0] = 55; m.fighter[1] = 22;
+            m.pad[0] = 0;      m.pad[1] = -1;
+            automatch_request(&m);
+        }
+    }
 
     section("PROFILE");
     toggle_row("debug", "unlock_all", "Unlock all fighters and venues",
@@ -528,7 +560,274 @@ void page_game()
     info_row("licences", "Also uses", "Dear ImGui  ·  SDL3  ·  Bebas Neue  ·  Oswald");
 }
 
+
+// ---- [ps5 port] Towers: the screen the main menu's ONLINE tile opens --------------------------------------------
+// Offline towers (sweeax-exe's Tower mode from FFNY Online, GPL-3.0-or-later): climb floor after floor against the
+// CPU, alone, with a CPU partner or a second player on pad 2. Single Man Towers (one against one), Tag Team Towers
+// (two against two) and Free For All Towers (one against three). Fighters you add are in the pool by themselves.
+// The Rematch prompt after a floor answers itself, a win starts the next floor, a loss shows this screen with the run.
+
+enum { TW_SINGLE, TW_TAG, TW_FFA, TW_MODES };
+const char *const k_tw_modes[TW_MODES] = { "Single Man Towers", "Tag Team Towers", "Free For All Towers" };
+const char *const k_tw_help[TW_MODES] = {
+    "One against one, floor after floor. Your pick against the CPU, a different fighter every floor.",
+    "Two against two. Your partner is a CPU or a second player on pad 2; two CPUs a floor.",
+    "Free for all: you against three CPUs a floor. Be the last one standing.",
+};
+int g_tw_mode, g_tw_partner_cpu = 1;
+int g_tw_mods;                  // TOWER_MOD_* the next climb starts with
+int g_tw_pick[3];               // 0 RANDOM, else the pool's index + 1: player 1, partner, (unused)
+
+int tw_tower(int mode) { return mode == TW_SINGLE ? 2 : mode == TW_TAG ? 5 : 1; }
+
+const char *tw_fighter(int id, char *buf, size_t size)
+{
+    if (id >= 1000) {
+        const FighterBanksEntry *e = fighter_banks_find(id);
+        snprintf(buf, size, "%s", e ? e->name : "Fighter");
+    } else {
+        snprintf(buf, size, "%s", online_fighter_name(id));
+    }
+    return buf;
+}
+
+// The pool of this mode on this PC, ids in the list's order.
+int tw_pool(int mode, int *ids, int max)
+{
+    if (mode == TW_FFA) return towers_pool_ffa(ids, max);      // [ps5 port] the custom fighters too
+    return towers_pool(tw_tower(mode), ids, max);
+}
+
+void tw_time(unsigned ms, char *buf, size_t size)
+{
+    unsigned s = ms / 1000;
+    snprintf(buf, size, "%u:%02u", s / 60, s % 60);
+}
+
+// One CHOICE row that cycles RANDOM and the pool.
+int tw_pick_row(const char *id, const char *label, int *pick, const int *pool, int n, const char *help)
+{
+    char name[48], val[64];
+    const char *shown;
+    if (*pick < 0 || *pick > n) *pick = 0;
+    shown = *pick == 0 ? "RANDOM" : tw_fighter(pool[*pick - 1], name, sizeof name);
+    snprintf(val, sizeof val, "%s", shown);
+    Row r = { label, val, help, ROW_CHOICE, false, 0.0f, false };
+    int a = row(id, r);
+    if (a == ROW_RIGHT || a == ROW_PRESS) *pick = (*pick + 1) % (n + 1);
+    else if (a == ROW_LEFT) *pick = (*pick + n) % (n + 1);
+    return a;
+}
+
+bool g_leave_menu;              // closes the overlay once the frame ends (a climb began: the floor starts by itself)
+
+void page_towers()
+{
+    TowersView v;
+    towers_view(&v);
+    char a[96], b[96], c[96];
+
+    if (v.state == TOWERS_LOST || v.state == TOWERS_CLEARED) {
+        // The run is over: its stats and info.
+        const TowerRun *run = towers_run();
+        bool cleared = v.state == TOWERS_CLEARED;
+        int beaten = cleared ? v.floors : (v.last_floor > 0 ? v.last_floor - 1 : v.floor - 1);
+        if (beaten < 0) beaten = 0;
+        const char *mode = towers_run_is_ffa() ? k_tw_modes[TW_FFA] : v.team ? k_tw_modes[TW_TAG] : k_tw_modes[TW_SINGLE];
+        section(cleared ? "TOWER CLEARED" : "RUN OVER");
+        info_row("tw_mode", "Tower", mode);
+        snprintf(a, sizeof a, "%d of %d", beaten, v.floors);
+        info_row("tw_floors", "Floors beaten", a);
+        snprintf(a, sizeof a, "%d", v.best);
+        info_row("tw_best", v.new_best ? "Best run (a new best)" : "Best run", a);
+        if (!cleared) {
+            snprintf(a, sizeof a, "Floor %d", v.last_floor > 0 ? v.last_floor : v.floor);
+            info_row("tw_lost_on", "Lost on", v.left_fight ? "Left the fight" : v.draw_loss ? "A second draw" : a);
+            if (v.last_opponent >= 0) {
+                if (v.team && v.last_opponent2 >= 0) {
+                    snprintf(a, sizeof a, "%s + %s", tw_fighter(v.last_opponent, b, sizeof b), tw_fighter(v.last_opponent2, c, sizeof c));
+                    info_row("tw_beat_by", "Beaten by", a);
+                } else {
+                    info_row("tw_beat_by", "Beaten by", tw_fighter(v.last_opponent, b, sizeof b));
+                }
+            }
+        }
+        if (v.team) {
+            snprintf(a, sizeof a, "%s + %s", tw_fighter(v.fighter, b, sizeof b), tw_fighter(v.fighter2, c, sizeof c));
+            info_row("tw_you", "Your team", a);
+        } else {
+            info_row("tw_you", "Your fighter", tw_fighter(v.fighter, b, sizeof b));
+        }
+        tw_time(v.climb_ms, a, sizeof a);
+        info_row("tw_time", "Time in fights", a);
+        if (run) {
+            snprintf(a, sizeof a, "%d", run->draws);
+            info_row("tw_draws", "Draws", a);
+            if (run->skipped) {
+                snprintf(a, sizeof a, "%d", run->skipped);
+                info_row("tw_skipped", "Floors passed (fighter missing)", a);
+            }
+        }
+        snprintf(a, sizeof a, "%08X", v.seed);
+        info_row("tw_seed", "Seed", a);
+        Row done = { "Back to the towers", "", "Choose a tower and climb again.", ROW_ACTION, false, 0.0f, false };
+        if (row("tw_done", done) == ROW_PRESS) towers_done();
+        return;
+    }
+
+    if (v.state != TOWERS_IDLE) {
+        // A climb is under way (the floor waits for the menu, or is being fought): this screen only reports it.
+        section("CLIMB UNDER WAY");
+        snprintf(a, sizeof a, "%d of %d", v.floor, v.floors);
+        info_row("tw_now", "Floor", a);
+        if (v.team) {
+            snprintf(a, sizeof a, "%s + %s", tw_fighter(v.fighter, b, sizeof b), tw_fighter(v.fighter2, c, sizeof c));
+            info_row("tw_you", "Your team", a);
+        } else {
+            info_row("tw_you", "Your fighter", tw_fighter(v.fighter, b, sizeof b));
+        }
+        if (towers_run_mods()) {
+            snprintf(a, sizeof a, "%s%s%s", (towers_run_mods() & TOWER_MOD_NOHEAL) ? "No healing  " : "",
+                     (towers_run_mods() & TOWER_MOD_ONEVENUE) ? "One venue  " : "", (towers_run_mods() & TOWER_MOD_NOBLAZIN) ? "No Blazins" : "");
+            info_row("tw_mods", "Modifiers", a);
+        }
+        if (v.state == TOWERS_ARMED)
+            info_row("tw_next", "Next", "The floor is being set up and starts by itself");
+        else
+            info_row("tw_next", "Next", "Win the floor: the next one starts by itself");
+        Row stop = { "Cancel this climb", "", "Stops the climb under way so you can start another. Your saved run stays.",
+                     ROW_ACTION, false, 0.0f, false };
+        if (row("tw_cancel", stop) == ROW_PRESS) towers_cancel();
+        return;
+    }
+
+    static int pool[512];
+    section("TOWERS");
+    // The mode.
+    {
+        Row r = { "Tower", k_tw_modes[g_tw_mode], k_tw_help[g_tw_mode], ROW_CHOICE, false, 0.0f, false };
+        int x = row("tw_mode_row", r);
+        if (x == ROW_RIGHT || x == ROW_PRESS) g_tw_mode = (g_tw_mode + 1) % TW_MODES;
+        else if (x == ROW_LEFT) g_tw_mode = (g_tw_mode + TW_MODES - 1) % TW_MODES;
+    }
+    int n = tw_pool(g_tw_mode, pool, 512);
+    int tower = tw_tower(g_tw_mode);
+    TowerRun saved;
+    bool have = towers_saved(tower, &saved) != 0;
+    if (have && g_tw_mode == TW_FFA && saved.twist != 99) have = false;     // a plain Uptown run is not this tower
+    if (have && g_tw_mode != TW_FFA && tower == 1) have = false;
+    int best = towers_best(tower);
+    if (best > 0) {
+        snprintf(a, sizeof a, "%d floors", best);
+        info_row("tw_best_row", "Best run", a);
+    }
+
+    section(have ? "YOUR CLIMB" : "NEW CLIMB");
+    if (have) {
+        snprintf(a, sizeof a, "Floor %d of %d", saved.floor, saved.floors);
+        Row r = { "Continue your climb", a, "Pick up where you stopped: the next floor starts when you close this menu.",
+                  ROW_ACTION, false, 0.0f, false };
+        if (row("tw_continue", r) == ROW_PRESS) {
+            if (g_tw_mode == TW_TAG) towers_set_partner_cpu(g_tw_partner_cpu);
+            if (towers_resume(tower)) g_leave_menu = true;
+        }
+    }
+    if (n < 4 && (g_tw_mode == TW_FFA)) {
+        info_row("tw_few", "Not enough fighters", "Free For All needs at least four");
+        return;
+    }
+    tw_pick_row("tw_p1", g_tw_mode == TW_TAG ? "Your fighter" : "Fighter", &g_tw_pick[0], pool, n,
+                "RANDOM picks a different fighter every climb. Fighters you add are in the list.");
+    if (g_tw_mode == TW_TAG) {
+        Row r = { "Partner", g_tw_partner_cpu ? "CPU" : "Player 2 (pad 2)",
+                  "A CPU partner, or a second player on pad 2 on your side.", ROW_CHOICE, false, 0.0f, false };
+        int x = row("tw_partner", r);
+        if (x == ROW_LEFT || x == ROW_RIGHT || x == ROW_PRESS) g_tw_partner_cpu = !g_tw_partner_cpu;
+        tw_pick_row("tw_p2", "Partner's fighter", &g_tw_pick[1], pool, n, "RANDOM picks one every climb.");
+    }
+    if (n <= 0) { info_row("tw_none", "No fighters read", "The game's fighter list could not be read"); return; }
+    snprintf(a, sizeof a, "%d fighters in the pool", n);
+    info_row("tw_pool", "Pool", a);
+    section("MODIFIERS");
+    {
+        static const struct { int bit; const char *id, *label, *help; } k_mods[3] = {
+            { TOWER_MOD_NOHEAL, "tw_m_heal", "No healing", "Every floor starts with the health your last win ended with." },
+            { TOWER_MOD_ONEVENUE, "tw_m_venue", "One venue", "Every floor is fought at the same venue." },
+            { TOWER_MOD_NOBLAZIN, "tw_m_blazin", "No Blazins", "Nobody's momentum meter fills: no Blazin for you or the CPU." },
+        };
+        for (int i = 0; i < 3; i++) {
+            Row m = { k_mods[i].label, (g_tw_mods & k_mods[i].bit) ? "ON" : "OFF", k_mods[i].help, ROW_CHOICE, false, 0.0f, false };
+            int x = row(k_mods[i].id, m);
+            if (x == ROW_LEFT || x == ROW_RIGHT || x == ROW_PRESS) g_tw_mods ^= k_mods[i].bit;
+        }
+    }
+    Row go = { have ? "Start a new climb (replaces the saved one)" : "Start the climb", "",
+               "The first floor starts when you close this menu. Rematch closes itself; a win starts the next floor.",
+               ROW_ACTION, false, 0.0f, false };
+    if (row("tw_start", go) == ROW_PRESS && n > 0) {
+        int f1 = g_tw_pick[0] ? pool[g_tw_pick[0] - 1] : -1;
+        int f2 = g_tw_pick[1] ? pool[g_tw_pick[1] - 1] : -1;
+        int ok = 0;
+        towers_set_partner_cpu(g_tw_partner_cpu);
+        towers_set_mods(g_tw_mods);
+        if (g_tw_mode == TW_SINGLE) ok = towers_start(2, f1, 0);
+        else if (g_tw_mode == TW_TAG) ok = towers_start_team(5, f1, 0, f2, 0);
+        else ok = towers_start_ffa(f1, 0);
+        if (ok) g_leave_menu = true;
+        else fprintf(stderr, "[TOWERS] the climb did not start: %s\n", towers_start_error());
+    }
+    if (g_tw_mode == TW_TAG) {
+        // test: a Tag Team climb that starts on a boss floor, to see who is there and that it loads
+        static const int k_test_floors[3] = { 10, 20, 30 };
+        static const char *const k_test_ids[3] = { "tw_t10", "tw_t20", "tw_t30" };
+        static const char *const k_test_names[3] = { "Test: start on floor 10", "Test: start on floor 20", "Test: start on floor 30" };
+        for (int i = 0; i < 3; i++) {
+            Row t = { k_test_names[i], "", "A Tag Team climb that starts on this boss floor (replaces the saved climb).",
+                      ROW_ACTION, false, 0.0f, false };
+            if (row(k_test_ids[i], t) == ROW_PRESS && n > 0) {
+                int f1 = g_tw_pick[0] ? pool[g_tw_pick[0] - 1] : -1;
+                int f2 = g_tw_pick[1] ? pool[g_tw_pick[1] - 1] : -1;
+                towers_set_partner_cpu(g_tw_partner_cpu);
+                towers_set_mods(g_tw_mods);
+                if (towers_test_team(k_test_floors[i], f1, f2)) g_leave_menu = true;
+                else fprintf(stderr, "[TOWERS] the test climb did not start: %s\n", towers_start_error());
+            }
+        }
+    }
+    const char *why = towers_start_error();
+    if (why && *why) info_row("tw_err", "Could not start", why);
+}
+
+// Called from the overlay when the main menu's ONLINE tile (or the end of a run) asked for this screen.
+void towers_show()
+{
+    g_tw_screen = true;
+    g_page = TOWERS;
+    g_focus_first = true;
+}
+bool towers_screen_open() { return g_tw_screen; }
+void towers_screen_close() { g_tw_screen = false; if (g_page == TOWERS) g_page = GAME; }
+
 // ---- the frame around them ------------------------------------------------------------------------------------
+
+void towers_header()
+{
+    float F = ImGui::GetFontSize(), w = ImGui::GetContentRegionAvail().x;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImFont *d = display_font();
+    float big = F * 2.4f, h = F * 1.9f, cy = p.y + h * 0.5f;
+    text_mid(dl, d, big, p.x, cy, kText, "TOWERS");
+    float x = p.x + text_size(d, big, "TOWERS").x + F * 0.6f;
+    float ts = F * 1.05f, tw = text_size(d, ts, "OFFLINE").x, th = F * 0.95f;
+    dl->AddRectFilled(ImVec2(x, cy - th * 0.5f), ImVec2(x + tw + F * 0.6f, cy + th * 0.5f), kAccent, F * 0.12f);
+    text_mid(dl, d, ts, x + F * 0.3f, cy, kText, "OFFLINE");
+    float ss = F * 1.1f;
+    text_mid(dl, d, ss, p.x + w - text_size(d, ss, "SWEEAX-EXE  FFNY ONLINE").x, cy, kTextDim, "SWEEAX-EXE  FFNY ONLINE");
+    dl->AddLine(ImVec2(p.x, p.y + h), ImVec2(p.x + w, p.y + h), kLine, 1.0f);
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + F * 0.3f));
+    ImGui::Dummy(ImVec2(w, 0.0f));
+}
 
 void header()
 {
@@ -594,10 +893,11 @@ void footer()
     // What the buttons do, from the right. Triangle restarts when a change waits for it.
     float cy = p.y + F * 2.75f, gh = F * 0.9f, fs = F * 1.0f, x = p.x + w - F * 0.85f;
     std::string waiting = restart_needed();
-    struct Legend { Glyph g; const char *what; } legend[] = { { G_L1, "PAGES" }, { G_CIRCLE, "CLOSE" }, { G_CROSS, "SELECT" },
+    struct Legend { Glyph g; const char *what; } legend[] = { { G_L1, "PAGES" }, { G_CIRCLE, g_tw_screen ? "BACK" : "CLOSE" }, { G_CROSS, "SELECT" },
                                                               { G_TRIANGLE, "RESTART" } };
     for (const Legend &l : legend) {
         if (l.g == G_TRIANGLE && (waiting.empty() || g_restart_failed)) continue;
+        if (l.g == G_L1 && g_tw_screen) continue;
         x -= text_size(d, fs, l.what).x;
         text_mid(dl, d, fs, x, cy, kTextSoft, l.what);
         x -= F * 0.35f;
@@ -635,8 +935,8 @@ UiResult ui_draw(UiMode, float x, float y, float width, float height)
     UiResult result;
     capture_poll_pad();
     if (!ui_capturing()) {
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) { g_page = (g_page + PAGE_COUNT - 1) % PAGE_COUNT; g_focus_first = true; }
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) { g_page = (g_page + 1) % PAGE_COUNT; g_focus_first = true; }
+        if (!g_tw_screen && ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) { g_page = (g_page + PAGE_COUNT - 1) % PAGE_COUNT; g_focus_first = true; }
+        if (!g_tw_screen && ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) { g_page = (g_page + 1) % PAGE_COUNT; g_focus_first = true; }
         // Triangle twice: start the game again, so the changes that need it take effect.
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) && !g_restart_failed && !restart_needed().empty()) {
             if (ui_ticks() < g_restart_until) {
@@ -668,21 +968,23 @@ UiResult ui_draw(UiMode, float x, float y, float width, float height)
         ImGui::GetWindowDrawList()->AddRectFilled(wp, ImVec2(wp.x + width, wp.y + F * 0.14f + rounding * 0.3f), kAccent,
                                                   rounding, ImDrawFlags_RoundCornersTop);
     }
-    header();
-    tabs();
+    if (g_tw_screen) towers_header();
+    else { header(); tabs(); }
 
     g_help.clear();
     if (g_focus_first) ImGui::SetNextWindowScroll(ImVec2(0.0f, 0.0f));
-    ImGui::BeginChild(k_page_names[g_page], ImVec2(0, -footer_height()), ImGuiChildFlags_NavFlattened);
+    ImGui::BeginChild(g_tw_screen ? "TOWERS" : k_page_names[g_page], ImVec2(0, -footer_height()), ImGuiChildFlags_NavFlattened);
     switch (g_page) {
     case VIDEO: page_video(); break;
     case CONTROLS: page_controls(); break;
     case BUTTONS: page_buttons(); break;
+    case TOWERS: page_towers(); break;
     default: page_game(); break;
     }
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.5f));
     ImGui::EndChild();
     footer();
     ImGui::End();
+    if (g_leave_menu) { g_leave_menu = false; result.leave = true; }     // a climb began: the menu closes, the floor starts
     return result;
 }

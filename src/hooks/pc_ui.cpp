@@ -1015,12 +1015,23 @@ bool pad_toggle_pressed()
     return fire;
 }
 
+// [ps5 port] The game keeps ignoring the pad for a moment after the overlay closes: the CIRCLE that closed it (or the
+// button that picked a menu entry) is still down, and the game's main menu read it as BACK (to the press-start screen).
+std::atomic<long long> g_input_release_ms(0);
+long long ui_now_ms()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 void set_open(bool open)
 {
     if (g_open.load() == open) return;
     g_open = open;
     g_just_opened = open;
-    xbox_HostInputSetUiActive(open ? 1 : 0);
+    if (!open) ps5ui::towers_screen_close();      // [ps5 port] the Towers screen goes with the overlay
+    if (open) { g_input_release_ms = 0; xbox_HostInputSetUiActive(1); }
+    else g_input_release_ms = ui_now_ms() + 450;        // the game gets the pad back from overlay_active, 450 ms on
 #if !defined(_WIN32)
     host_posix_overlay_changed(open ? 1 : 0);       // the pointer shows, and typing is delivered
 #endif
@@ -1507,6 +1518,9 @@ int g_guard_frames = -1;            // frames drawn since the marker was written
 // for a slot, the list shows every Studio fighter, CROSS binds the slot to the one picked (fighter_banks_bind),
 // CIRCLE keeps the first fighter MORE gave the slot.
 #include "fighter_portraits_ui.inc"
+#if !defined(_WIN32)
+#include "towers_hub.inc"      // [ps5 port] the big Towers page (the ONLINE tile)
+#endif
 
 struct FighterList {
     bool open = false;
@@ -1641,17 +1655,28 @@ int overlay_active(void *)
     if (g_overlay_off)
         return 0;
 #endif
+    {   // [ps5 port] the pad goes back to the game 450 ms after the overlay closed
+        long long due = g_input_release_ms.load();
+        if (due && !g_open.load() && ui_now_ms() >= due) { g_input_release_ms = 0; xbox_HostInputSetUiActive(0); }
+    }
     ui_lock();
     bool toggled = g_toggle.exchange(false);
     if (!ui_capturing() && !g_chords.empty() && pad_toggle_pressed()) toggled = true;
-    if (toggled && g_fl.open) toggled = false;     // the fighter list closes with CIRCLE, not the menu chord
+    if (toggled && (g_fl.open || ps5ui::towers_screen_open())) toggled = false;   // CIRCLE closes those, not the L3+R3 chord     // the fighter list closes with CIRCLE, not the menu chord
     if (toggled) set_open(!g_open.load());
     // [ps5 port] MORE on a select screen: the fighter list takes the pad until a fighter is picked
     if (!g_open.load() && !g_fl.open && fighter_list_take_request()) set_open(true);
+    // [ps5 port] the main menu's ONLINE tile (or the end of a tower run) opens the Towers screen
+    if (!g_fl.open && towers_ui_take_request()) { ps5ui::towers_show(); if (!g_open.load()) set_open(true); }
     bool open = g_open.load();
     ui_unlock();
     bool border = border_tick();
-    return open || g_show_fps.load() || border ? 1 : 0;
+#if !defined(_WIN32)
+    bool card = towers_card_tick();       // [ps5 port] the card between floors
+#else
+    bool card = false;
+#endif
+    return open || g_show_fps.load() || border || card ? 1 : 0;
 }
 
 // The frame counter: presents in the last half second, and the time between the last two.
@@ -1728,7 +1753,12 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
     }
 #endif
     bool border = g_border.alpha > 0.0f;
-    if (!open && !fps && !border) { ui_unlock(); return; }
+#if !defined(_WIN32)
+    bool card = g_tc_on >= 0;
+#else
+    bool card = false;
+#endif
+    if (!open && !fps && !border && !card) { ui_unlock(); return; }
     if (g_ready && f->generation != g_vk_generation) {
         // The window's image has another format: the pipelines were built for the old pass.
         ImGui_ImplVulkan_Shutdown();
@@ -1767,6 +1797,9 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
         border_draw(ImGui::GetBackgroundDrawList(), f);    // first, so the menu's dimming covers it
     if (fps)
         g_fps.draw(ImGui::GetForegroundDrawList(), io.DisplaySize);
+#if !defined(_WIN32)
+    if (!open && card) towers_card_draw(io.DisplaySize);    // [ps5 port] the card between floors (no input)
+#endif
     if (!open) {
         // The frame counter and the border alone: nothing to navigate, nothing dimmed.
         ImGui::Render();
@@ -1781,6 +1814,17 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
         ImGui::SetNextWindowFocus();
     }
     ImDrawList *bg = ImGui::GetBackgroundDrawList();
+#if !defined(_WIN32)
+    if (ps5ui::towers_screen_open() && towers_hub_wanted()) {
+        // [ps5 port] the big Towers page: the picture, the rain, the three towers; only the pad on this page moves it
+        bool done = towers_hub_draw(io.DisplaySize);
+        ImGui::Render();
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)f->command_buffer);
+        if (done) set_open(false);
+        ui_unlock();
+        return;
+    }
+#endif
     if (g_fl.open) {
         // [ps5 port] the MORE fighter list (FFNY Studio fighters) instead of the settings
         bg->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 160));

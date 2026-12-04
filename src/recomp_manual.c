@@ -35,6 +35,8 @@
 #include "hooks/new_fighter_places.h"
 #include "hooks/new_fighters.h"
 #include "hooks/fighter_banks.h"
+#include "hooks/automatch.h"        /* [ps5 port] a match without the menus (Towers port, step 1) */
+#include "hooks/towers.h"           /* [ps5 port] offline Towers: the fight hooks (sweeax-exe, FFNY Online) */
 
 /* Read-only probes use the lifter's universal entry hooks. They do not alter
  * guest registers, stack, memory or the generated body. Off in normal play. */
@@ -46,6 +48,7 @@ void sub_001A5DD0_enter(void)
 }
 void sub_001A50B0_enter(void)
 {
+    towers_health_change();         /* [ps5 port] Towers: the CPU's damage and health factors, before the body */
     if (defjam_test_observations_enabled())
         defjam_test_health_begin(MEM32(g_esp + 4), MEM32(g_esp));
 }
@@ -61,6 +64,7 @@ void sub_00087700_enter(void)
 {
     extern void nv2a_ws_hud_heartbeat(int bottom_rows);
     uint32_t i, fighters = 0;
+    towers_step();                  /* [ps5 port] Towers: the floor's AI ramp, win and loss detection */
     defjam_test_step();
     /* Widescreen: a fight HUD is up (src/patches/widescreen.c). The four fighter
      * slots the fight camera reads (0x340D70, stride 0xC8; a slot counts when set
@@ -73,6 +77,7 @@ void sub_00087700_enter(void)
 void sub_001A4D90_enter(void)
 {
     new_fighters_fight_setup();     /* [ps5 port] a new fighter's style combination (src/hooks/new_fighters.c) */
+    towers_match_start();           /* [ps5 port] Towers: the floor's CPU level and AI */
     defjam_test_match_start();
 }
 
@@ -175,27 +180,35 @@ void sub_000DB870_enter(void) { defjam_test_crowd_update(); }
 void sub_001BAA00_enter(void)
 {
     uint32_t actor = MEM32(g_esp + 4);
+    extern int recomp_settings_get(const char *section, const char *key, int fallback);
+
+    /* All Player Stats (10/10): boost all 6 combat stats for every fighter in the match (Slots 0..3) */
+    if (recomp_settings_get("game", "all_player_stats", 0) != 0 &&
+        actor >= 0x003B92E0u && actor <= (0x003B92E0u + 3u * 0x12E8u) &&
+        ((actor - 0x003B92E0u) % 0x12E8u) == 0u) {
+        MEM32(actor + 0xAD8u) = 10u; /* Upper */
+        MEM32(actor + 0xADCu) = 10u; /* Lower */
+        MEM32(actor + 0xAE0u) = 10u; /* Speed */
+        MEM32(actor + 0xAE4u) = 10u; /* Submission */
+        MEM32(actor + 0xAE8u) = 10u; /* Toughness */
+        MEM32(actor + 0xAECu) = 10u; /* Charisma */
+    }
+
     if (actor == 0x003B92E0u) {
-        extern int recomp_settings_get(const char *section, const char *key, int fallback);
-        static int prev_w = -1;
         int w = recomp_settings_get("game", "watch_mode", 0) ? 1 : 0;
         if (w) {
             MEM8(0x003B92E0u + 0x937u) |= 1u;
             MEM8(0x003BF328u) = 1u;
-            /* Copy Slot 0 AI output (0x003BFA0C) into Slot 0 PAD_TABLE (0x003B8F48) */
+            if (0) { /* HOLD_NATIVE */
             MEM32(0x003B8F48u + 0x00u) = MEM32(0x003BFA0Cu + 0x00u);
             MEM32(0x003B8F48u + 0x04u) = 0u;
             MEM32(0x003B8F48u + 0x08u) = MEM32(0x003BFA0Cu + 0x04u);
             MEM32(0x003B8F48u + 0x0Cu) = MEM32(0x003BFA0Cu + 0x08u);
             MEM32(0x003B8F48u + 0x10u) = MEM32(0x003BFA0Cu + 0x0Cu);
             MEM32(0x003B8F48u + 0x14u) = MEM32(0x003BFA0Cu + 0x10u);
-        } else if (prev_w == 1) {
-            MEM8(0x003B92E0u + 0x937u) &= ~1u;
-            MEM8(0x003BF328u) = 0u;
+            }
         }
-        prev_w = w;
     }
-    defjam_test_input(actor);
 }
 void sub_001A6A80_enter(void)
 {
@@ -626,13 +639,14 @@ static void funccall_hook(void)
     /* [ps5 port] A ControllerSetup / ControllerSelect with a community fighter beyond the places (an own Studio
      * fighter, 60000 and up) reaches the game with the slot's bank (src/hooks/fighter_bank_hooks.c). */
     fighter_banks_funccall_before(text, sizeof text);
-    if (printed++ < 4000)
+    if (strcmp(text, "Online.Tick()") && printed++ < 4000)     /* [ps5 port] the menu ticks every frame */
         fprintf(stderr, "[FUNCCALL] %s\n", text);
     xbox_NoteAnchorEvent(text);
     defjam_unlock_all_on_funccall(text);   /* RECOMP_UNLOCK_ALL, src/patches/dev_unlock.c */
     sub_00068BA0();
     fighter_banks_funccall_after(text);    /* [ps5 port] the loading/versus/result screens name a bank's fighter */
     new_fighters_after_funccall(text);     /* [ps5 port] new fighters in cells of their own (ends the list build) */
+    automatch_on_funccall(text);           /* [ps5 port] a requested match starts once the menu has settled */
 }
 
 /* [ps5 port] One front-end command, as the Flash side would send it, on the game thread (from FFNY Online's
@@ -783,8 +797,21 @@ static void trace_voice_render(void)
     }
 }
 
+/* [ps5 port] Towers: the game thread's per-frame hook. The main loop's step function has direct callers (a hook there
+ * needs a re-lift), so the two screen updates it reaches through the screen's vtable are wrapped here instead
+ * (docs/research/simulation-tick.md: slot +0xC, sub_00079B60 and sub_0007A8F0). Every update asks the Towers whether
+ * the results' Rematch prompt is due an answer; the real update runs after. */
+extern void sub_00079B60(void);
+extern void sub_0007A8F0(void);
+static void screen_update_79B60(void) { towers_on_update(); sub_00079B60(); }
+static void screen_update_7A8F0(void) { towers_on_update(); sub_0007A8F0(); }
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
+    if (xbox_va == 0x00079B60u)
+        return screen_update_79B60;
+    if (xbox_va == 0x0007A8F0u)
+        return screen_update_7A8F0;
     if (xbox_va == 0x0012C310u && getenv("RECOMP_TRACE_VOICE"))
         return trace_voice_render;
     /* This hook sees indirect calls only, so it suits a trace wrapper or a
@@ -997,6 +1024,7 @@ void recomp_icall_not_code_log(uint32_t va)
  */
 void sub_0021EB90_enter(void)
 {
+    towers_frame();                 /* [ps5 port] Towers: a per-frame fallback and the hook log (game thread) */
     static int on = -1;
     static LARGE_INTEGER freq;
     static unsigned holds, timeouts;
@@ -1106,3 +1134,6 @@ extern void ws_trace_pos(void), ws_trace_vtx_arr(void), ws_trace_vtx(void);
 void sub_00028F90_enter(void) { ws_trace_pos(); }
 void sub_0002E390_enter(void) { ws_trace_vtx_arr(); }
 void sub_0002E470_enter(void) { ws_trace_vtx(); }
+void djtrace2(uint32_t a, uint32_t x, uint32_t y) { (void)a; (void)x; (void)y; }
+void sub_001BA9B0_enter(void) {}
+void sub_001D99E0_enter(void) {}

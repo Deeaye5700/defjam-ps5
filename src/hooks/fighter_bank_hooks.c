@@ -379,10 +379,27 @@ static void put_guest(uint32_t buf, const char *text)
     MEM8(buf + i) = 0;
 }
 
+/* [ps5 port] "All stages in all modes": every mode builds its venue list as match type 0 does. */
+extern int recomp_settings_get(const char *section, const char *key, int def);
+static void all_venues_rewrite(char *text, size_t text_size)
+{
+    static uint32_t venue_buf;
+    int n = 0;
+    uint32_t buf;
+    if (sscanf(text, "Game.ResetVenueList(%d)", &n) != 1 || n == 0) return;
+    if (!recomp_settings_get("game", "all_venues_all_modes", 0)) return;
+    if (!(buf = guest_buffer(&venue_buf, 64))) return;
+    fprintf(stderr, "[FUNCCALL] %s (as Game.ResetVenueList(0))\n", text);
+    put_guest(buf, "Game.ResetVenueList(0)");
+    MEM32(g_esp + 4) = buf;
+    snprintf(text, text_size, "%s", "Game.ResetVenueList(0)");
+}
+
 extern void defjam_occluder_note_call(const char *text);
 void fighter_banks_funccall_before(char *text, size_t text_size)
 {
     defjam_occluder_note_call(text);   /* the chosen venue for the camera occluder fade (visual only) */
+    all_venues_rewrite(text, text_size);
     static uint32_t command_buf;
     char bound[192];
     uint32_t buf;
