@@ -196,7 +196,21 @@ void sub_001BAA00_enter(void)
 
     if (actor == 0x003B92E0u) {
         int w = recomp_settings_get("game", "watch_mode", 0) ? 1 : 0;
+        static int s_watch_was_on;                  /* [ps5 port] what watch mode changed, kept to put back */
+        static uint8_t s_watch_flag, s_watch_word;
+        if (!w && s_watch_was_on) {                 /* watch mode went off: player 1 is yours again */
+            MEM8(0x003B92E0u + 0x937u) = (uint8_t)((MEM8(0x003B92E0u + 0x937u) & ~1u) | (s_watch_flag & 1u));
+            MEM8(0x003BF328u) = s_watch_word;
+            s_watch_was_on = 0;
+            fprintf(stderr, "[WATCH] watch mode off: player 1 is under your control again\n");
+        }
         if (w) {
+            if (!s_watch_was_on) {
+                s_watch_flag = MEM8(0x003B92E0u + 0x937u);
+                s_watch_word = MEM8(0x003BF328u);
+                s_watch_was_on = 1;
+                fprintf(stderr, "[WATCH] watch mode on: player 1 is played by the CPU\n");
+            }
             MEM8(0x003B92E0u + 0x937u) |= 1u;
             MEM8(0x003BF328u) = 1u;
             if (0) { /* HOLD_NATIVE */

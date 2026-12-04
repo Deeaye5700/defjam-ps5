@@ -11,8 +11,13 @@
 #include <string.h>
 #include "recomp/gen/recomp_types.h"
 #include "fighter_banks.h"
+#include "versus_card.h"        /* [ps5 port] the loading card of a battle-mode fight with community fighters */
 #include "../patches/online_guard.h"
 #include "new_fighters.h"
+static volatile int g_on_select_grid;
+int fighter_banks_on_select_grid(void) { return g_on_select_grid; }
+static void fb_screens_patch(void);
+static void fighter_banks_dir_diag(void);
 
 FILE *netplay_open_fight_file(const char *name, int *overridden);   /* netplay.c: as the print reads it */
 extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
@@ -399,6 +404,11 @@ extern void defjam_occluder_note_call(const char *text);
 void fighter_banks_funccall_before(char *text, size_t text_size)
 {
     defjam_occluder_note_call(text);   /* the chosen venue for the camera occluder fade (visual only) */
+    versus_card_before(text);          /* [ps5 port] Game.StartGame(): the loading card waits for the fight */
+    if (!strncmp(text, "Control.GetScreenInfo(", 22)) {      /* [ps5 port] which screen is up: the character select screens get pad shortcuts */
+        g_on_select_grid = strstr(text, "choose") || strstr(text, "chsTeam") ? 1 : 0;
+        fprintf(stderr, "[GRID] screen %s: select grid %s\n", text + 22, g_on_select_grid ? "yes" : "no");
+    }
     all_venues_rewrite(text, text_size);
     static uint32_t command_buf;
     char bound[192];
@@ -415,10 +425,21 @@ void fighter_banks_funccall_after(const char *text)
     static uint32_t answer_buf;
     char answer[600], out[600];
     uint32_t a = g_eax, i, buf;
-    if (a < 0x10000u || !g_ready || strcmp(text, "Game.GetMatchInfo()"))
+    fb_screens_patch();
+    if (a >= 0x10000u && !strcmp(text, "Game.GetMatchInfo()")) {      /* [ps5 port] the loading screen asks who fights: the loading card */
+        char info[300];
+        uint32_t k;
+        for (k = 0; k < sizeof info - 1 && MEM8(a + k); k++) info[k] = (char)MEM8(a + k);
+        info[k] = 0;
+        versus_card_info(info);
+        fighter_banks_dir_diag();
+    }
+    if (a < 0x10000u || !g_ready || (strcmp(text, "Game.GetMatchInfo()") && strncmp(text, "Game.GetMatchSummary(", 21)))
         return;
     for (i = 0; i < sizeof answer - 1 && MEM8(a + i); i++) answer[i] = (char)MEM8(a + i);
     answer[i] = 0;
+    fprintf(stderr, "[BANKS] answered: %s -> %.400s\n", text, answer);
+    fflush(stderr);
     if (!fighter_banks_after_call(text, answer, out, sizeof out) || !(buf = guest_buffer(&answer_buf, 640))) return;
     put_guest(buf, out);
     g_eax = buf;
@@ -482,8 +503,201 @@ static int viv_has_portrait_swf(const char *swf_path)
     return strstr(names_buf, key) != NULL;
 }
 
+/* [ps5 port] diagnostic: the game's in-memory directories of big archives (BIGF/BIG4 header, a few thousand entries): which names they hold. */
+#include "guest_window.h"
+extern uint32_t xbox_ContiguousBlockSize(uint32_t va);
+static int fb_has(const uint8_t *d, uint32_t n, const char *needle)
+{
+    size_t m = strlen(needle);
+    uint32_t i;
+    for (i = 0; i + m <= n; i++)
+        if (d[i] == (uint8_t)needle[0] && !memcmp(d + i, needle, m)) return 1;
+    return 0;
+}
+
+static void fighter_banks_dir_diag(void)
+{
+    static int runs;
+    uint32_t va = GUEST_WINDOW_LO + 0x1000u;
+    if (runs++ >= 3) return;
+    while (va < GUEST_WINDOW_HI) {
+        uint32_t sz = xbox_ContiguousBlockSize(va), end, p;
+        if (!sz) { va += 0x1000u; continue; }
+        end = va + sz;
+        if (end > GUEST_WINDOW_HI || end < va) end = GUEST_WINDOW_HI;
+        for (p = va; p + 32 <= end; p++) {
+            const uint8_t *h = (const uint8_t *)XBOX_PTR(p);
+            uint32_t cnt, dsz;
+            if (h[0] != 'B' || h[1] != 'I' || h[2] != 'G' || (h[3] != 'F' && h[3] != '4')) continue;
+            cnt = ((uint32_t)h[8] << 24) | ((uint32_t)h[9] << 16) | ((uint32_t)h[10] << 8) | h[11];
+            dsz = ((uint32_t)h[12] << 24) | ((uint32_t)h[13] << 16) | ((uint32_t)h[14] << 8) | h[15];
+            if (cnt < 500 || cnt > 40000 || dsz < 1000 || dsz > 4u * 1024u * 1024u || p + dsz > end) continue;
+            fprintf(stderr, "[DIRDIAG] %c%c%c%c directory at %08X: %u entries, header %u bytes, block %u bytes | l_ML_80_2p %d  l_ML_78609_2p %d  l_ML_125_2p %d  t_MS_80_2p %d  last entry%s\n",
+                    h[0], h[1], h[2], h[3], p, cnt, dsz, (unsigned)sz,
+                    fb_has(h, dsz, "l_ML_80_2p.big"), fb_has(h, dsz, "l_ML_78609_2p.big"), fb_has(h, dsz, "l_ML_125_2p.big"),
+                    fb_has(h, dsz, "t_MS_80_2p.big"), "");
+            fflush(stderr);
+            p += dsz - 1;
+        }
+        va = (end + 0xFFFu) & ~0xFFFu;
+    }
+    fprintf(stderr, "[DIRDIAG] scan done\n");
+    fflush(stderr);
+}
+
+/* [ps5 port] The game keeps screens.viv's directory in memory as the file has it. A picture the screens ask for by a bank's name (l_ML_125_2p, t_MS_125_2p,
+ * p_ML_126_2p ...) is read through the bank's own placeholder entry; the movie loader then looks the name we gave it (the fighter's) up inside that file and
+ * misses. So each bank picture entry in the directory is pointed at the bound fighter's entry (offset and size): the read is the fighter's own file. */
+#include "guest_window.h"
+extern uint32_t xbox_ContiguousBlockSize(uint32_t va);
+static uint32_t g_sdir, g_sdir_cnt;
+static struct { uint32_t ent, off, size; } g_sorig[1500];
+static int g_sorig_n;
+static int g_sig_done;
+static int g_sig[FB_BANKS];
+
+static uint32_t fb_be32(uint32_t va) { return ((uint32_t)MEM8(va) << 24) | ((uint32_t)MEM8(va + 1) << 16) | ((uint32_t)MEM8(va + 2) << 8) | MEM8(va + 3); }
+static void fb_set_be32(uint32_t va, uint32_t v) { MEM8(va) = (uint8_t)(v >> 24); MEM8(va + 1) = (uint8_t)(v >> 16); MEM8(va + 2) = (uint8_t)(v >> 8); MEM8(va + 3) = (uint8_t)v; }
+static int fb_name_eq(uint32_t va, const char *s)
+{
+    for (;; va++, s++) {
+        int x = MEM8(va), y = (unsigned char)*s;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+
+static uint32_t fb_find_screens_dir(void)
+{
+    uint32_t va = GUEST_WINDOW_LO + 0x1000u;
+    if (g_sdir && MEM8(g_sdir) == 'B' && MEM8(g_sdir + 1) == 'I' && MEM8(g_sdir + 2) == 'G' && fb_be32(g_sdir + 8) == g_sdir_cnt) return g_sdir;
+    g_sdir = 0;
+    while (va < GUEST_WINDOW_HI) {
+        uint32_t sz = xbox_ContiguousBlockSize(va), end, p;
+        if (!sz) { va += 0x1000u; continue; }
+        end = va + sz;
+        if (end > GUEST_WINDOW_HI || end < va) end = GUEST_WINDOW_HI;
+        for (p = va; p + 64 <= end; p++) {
+            const uint8_t *h = (const uint8_t *)XBOX_PTR(p);
+            uint32_t cnt;
+            if (h[0] != 'B' || h[1] != 'I' || h[2] != 'G' || (h[3] != 'F' && h[3] != '4')) continue;
+            cnt = ((uint32_t)h[8] << 24) | ((uint32_t)h[9] << 16) | ((uint32_t)h[10] << 8) | h[11];
+            if (cnt < 500 || cnt > 40000) continue;
+            if (memcmp(h + 24, "screens/", 8) && memcmp(h + 24, "screens\\", 8)) continue;
+            g_sdir = p; g_sdir_cnt = cnt;
+            fprintf(stderr, "[SCREENS] the game's screens directory: %08X, %u entries\n", p, cnt);
+            fflush(stderr);
+            return p;
+        }
+        va = (end + 0xFFFu) & ~0xFFFu;
+    }
+    return 0;
+}
+
+static void fb_screens_patch(void)
+{
+    int map[FB_BANKS], k, any = 0, i, ncand = 0, patched = 0;
+    static struct { uint32_t ent; char out[160]; } cand[1500];
+    uint32_t base, pos, idx, e;
+    for (k = 0; k < FB_BANKS; k++) any |= g_bound[k] >= 0;
+    if (!g_ready || (!any && !g_sorig_n)) return;
+    for (k = 0; k < FB_BANKS; k++) if (g_sig_done && g_sig[k] != g_bound[k]) break;
+    if (g_sig_done && k == FB_BANKS && g_sdir) return;
+    if (!(base = fb_find_screens_dir())) {
+        if (!g_sig_done) { g_sig_done = 1; for (k = 0; k < FB_BANKS; k++) g_sig[k] = g_bound[k]; fprintf(stderr, "[SCREENS] the directory was not found in the game's memory\n"); }
+        return;
+    }
+    for (i = 0; i < g_sorig_n; i++) { fb_set_be32(g_sorig[i].ent, g_sorig[i].off); fb_set_be32(g_sorig[i].ent + 4, g_sorig[i].size); }
+    g_sorig_n = 0;
+    for (k = 0; k < FB_BANKS; k++) { map[k] = g_bound[k] >= 0 ? g_fb[g_bound[k]].id : -1; g_sig[k] = g_bound[k]; }
+    g_sig_done = 1;
+    if (!any) return;
+    pos = 16;
+    for (idx = 0; idx < g_sdir_cnt && ncand < 1500; idx++) {
+        char nm[160], out[192];
+        uint32_t n = 0;
+        e = base + pos;
+        while (n < sizeof nm - 1 && MEM8(e + 8 + n)) { nm[n] = (char)MEM8(e + 8 + n); n++; }
+        nm[n] = 0;
+        if (MEM8(e + 8 + n)) { while (MEM8(e + 8 + n)) n++; }
+        pos += 8 + n + 1;
+        if (n < 8 || strstr(nm, ".big") == NULL) continue;
+        if (fighter_banks_picture_name(nm, map, out, sizeof out) && strcmp(nm, out)) {
+            cand[ncand].ent = e;
+            snprintf(cand[ncand].out, sizeof cand[ncand].out, "%s", out);
+            ncand++;
+        }
+    }
+    pos = 16;
+    for (idx = 0; idx < g_sdir_cnt; idx++) {
+        uint32_t n = 0;
+        e = base + pos;
+        while (MEM8(e + 8 + n)) n++;
+        pos += 8 + n + 1;
+        for (i = 0; i < ncand; i++) {
+            if (cand[i].ent == e || !fb_name_eq(e + 8, cand[i].out)) continue;
+            if (g_sorig_n < 1500) {
+                g_sorig[g_sorig_n].ent = cand[i].ent;
+                g_sorig[g_sorig_n].off = fb_be32(cand[i].ent);
+                g_sorig[g_sorig_n].size = fb_be32(cand[i].ent + 4);
+                g_sorig_n++;
+                fb_set_be32(cand[i].ent, fb_be32(e));
+                fb_set_be32(cand[i].ent + 4, fb_be32(e + 4));
+                patched++;
+            }
+            cand[i].ent = 0;
+            break;
+        }
+    }
+    fprintf(stderr, "[SCREENS] bank picture entries pointed at the bound fighters' own: %d of %d (banks %d %d %d %d)\n", patched, ncand, map[0], map[1], map[2], map[3]);
+    fflush(stderr);
+}
+
+/* [ps5 port] diagnostic: the game's movie slots (0xB0 bytes each, table at [0x3B37AC], count behind [0x3B38E4]) of the loading and results pictures,
+ * dumped as they change for 25 s after a picture was asked for. Read-only. */
+static int g_diag_until;
+static unsigned g_diag_frame;
+static uint32_t g_diag_prev[64][14];
+static char g_diag_seen[64];
+
+void fighter_banks_diag_frame(void)
+{
+    uint32_t tab, cntp, cnt, i, k;
+    if (!g_diag_until) return;
+    g_diag_frame++;
+    if (g_diag_frame > (unsigned)g_diag_until) { g_diag_until = 0; memset(g_diag_seen, 0, sizeof g_diag_seen); return; }
+    if (g_diag_frame % 20) return;
+    tab = MEM32(0x3B37AC); cntp = MEM32(0x3B38E4);
+    if (tab < 0x10000u || cntp < 0x10000u) return;
+    cnt = MEM32(cntp);
+    if (cnt > 64) cnt = 64;
+    for (i = 0; i < cnt; i++) {
+        uint32_t s0 = tab + i * 0xB0u;
+        char nm[48];
+        uint32_t w[14];
+        int same = 1;
+        if (MEM32(s0) != 1u) { g_diag_seen[i] = 0; continue; }
+        for (k = 0; k < sizeof nm - 1 && MEM8(s0 + 0xC + k); k++) nm[k] = (char)MEM8(s0 + 0xC + k);
+        nm[k] = 0;
+        if (!strstr(nm, "_ML_") && !strstr(nm, "_MS_") && !strstr(nm, "_ml_") && !strstr(nm, "_ms_")) continue;
+        w[0] = MEM32(s0 + 4); w[1] = MEM32(s0 + 8);
+        for (k = 0; k < 12; k++) w[2 + k] = MEM32(s0 + 0x70 + k * 4);
+        for (k = 0; k < 14; k++) if (w[k] != g_diag_prev[i][k]) same = 0;
+        if (same && g_diag_seen[i]) continue;
+        memcpy(g_diag_prev[i], w, sizeof w);
+        g_diag_seen[i] = 1;
+        fprintf(stderr, "[SLOTDIAG] f%u slot %u '%s' a4=%08X a8=%08X | %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X\n", g_diag_frame, i, nm,
+                w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13]);
+    }
+    fflush(stderr);
+}
+
 void fighter_banks_movie_load(uint32_t name_arg)
 {
+    { char dn[96]; uint32_t dp = MEM32(name_arg), q; if (dp >= 0x10000u) { for (q = 0; q < sizeof dn - 1 && MEM8(dp + q); q++) dn[q] = (char)MEM8(dp + q); dn[q] = 0;
+        if (strstr(dn, "_ML_") || strstr(dn, "_MS_")) { fprintf(stderr, "[SLOTDIAG] asked for %s\n", dn); if (!g_diag_until) g_diag_frame = 0; g_diag_until = 1500; } } }
     static unsigned told;
     char name[160], out[192];
     int map[FB_BANKS], k, any = 0;
@@ -497,9 +711,11 @@ void fighter_banks_movie_load(uint32_t name_arg)
     for (i = 0; i < sizeof name - 1 && MEM8(p + i); i++) name[i] = (char)MEM8(p + i);
     name[i] = 0;
     {
-        static unsigned shown;
+        static unsigned shown, shown_lr;
         if (strstr(name, "portrait") || strstr(name, "thumb")) {
-            if (shown++ < 80) { fprintf(stderr, "[BANKS] movie load: %s\n", name); fflush(stderr); }
+            /* the loading screen (p_ML_) and the results (p_CF_, p_CS_) have a list of their own: the select screen used up the old 80 */
+            int lr = strstr(name, "p_ML") || strstr(name, "p_ml") || strstr(name, "p_CF") || strstr(name, "p_cf") || strstr(name, "p_CS") || strstr(name, "p_cs");
+            if (lr ? shown_lr++ < 400 : shown++ < 80) { fprintf(stderr, "[BANKS] movie load%s: %s\n", lr ? " (loading or results)" : "", name); fflush(stderr); }
         }
     }
     if (!fighter_banks_picture_name(name, map, out, sizeof out)) {

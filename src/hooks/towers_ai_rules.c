@@ -25,6 +25,12 @@ void towers_ai_floor_ex(int tower, int floor, int floors, int force_boss, TowerA
     out->on = 0;
     out->t = 0.0f;
     out->boss = force_boss || towers_is_boss(tower, floor, floors);
+    if (tower == TOWER_WEEKLY && floors > 1)       /* [update 46] the Weekly's brain ramps over its own floors, from floor 1 */
+        floor = TOWER_AI_FIRST_FLOOR + (floor - 1) * (TOWER_AI_RAMP_TOP - TOWER_AI_FIRST_FLOOR) / (floors - 1);
+    else if (TOWER_IS_TEAM(tower) && floors > 1) {      /* [update 48] the same curve as the floor rules */
+        float x = (float)(floor - 1) / (float)(floors - 1);
+        floor = 1 + (int)((float)(TOWER_AI_RAMP_TOP - 1) * x * (1.0f + x) * 0.5f);
+    }
     out->defence = TOWER_AI_DEFENCE_BEST;
     out->hold_cap = 0;
     if (floor < TOWER_AI_FIRST_FLOOR && !force_boss) return;

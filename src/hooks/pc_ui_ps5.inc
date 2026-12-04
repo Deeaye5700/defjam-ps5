@@ -8,6 +8,7 @@
 // Needs from pc_ui.cpp: find(), commit(), restart_needed(), the pad capture (g_capture, capture_start,
 // capture_cancel, capture_poll_pad, ui_capturing), ui_ticks(), g_font_display and g_font_body_mid.
 
+#include "custom_music.h"      // [ps5 port] custom music: the song count, the skip
 #define PS5_PORT_VERSION "1.0.0"
 
 #include <string.h>
@@ -511,22 +512,6 @@ void page_game()
                    "Restart to apply.", boost_names, boost_values, 4);
     }
 
-    {
-        // [ps5 port] Towers port, step 1: a One on One against the CPU, started without the menus.
-        bool pending = automatch_pending() != 0;
-        Row r = { "Start CPU match (test)", pending ? "Waiting for the menu" : "",
-                  "Press on the main menu, close this menu, then move the menu cursor a few times. Starts Doc vs. a CPU fighter "
-                  "at the default venue without the menus.", ROW_ACTION, false, 0.0f, pending };
-        if (row("automatch_test", r) == ROW_PRESS && !pending) {
-            AutoMatch m;
-            memset(&m, 0, sizeof m);
-            m.venue = 1; m.count = 2;
-            m.fighter[0] = 55; m.fighter[1] = 22;
-            m.pad[0] = 0;      m.pad[1] = -1;
-            automatch_request(&m);
-        }
-    }
-
     section("PROFILE");
     toggle_row("debug", "unlock_all", "Unlock all fighters and venues",
                "For testing. It changes your profile and saves it, so keep it off on a save you care about.");
@@ -578,7 +563,7 @@ int g_tw_mode, g_tw_partner_cpu = 1;
 int g_tw_mods;                  // TOWER_MOD_* the next climb starts with
 int g_tw_pick[3];               // 0 RANDOM, else the pool's index + 1: player 1, partner, (unused)
 
-int tw_tower(int mode) { return mode == TW_SINGLE ? 2 : mode == TW_TAG ? 5 : 1; }
+int tw_tower(int mode) { return mode == TW_SINGLE ? 2 : mode == TW_TAG ? 5 : mode == 3 ? 3 : 1; }      // [update 46] mode 3: The Weekly
 
 const char *tw_fighter(int id, char *buf, size_t size)
 {
@@ -705,6 +690,7 @@ void page_towers()
     section("TOWERS");
     // The mode.
     {
+        if (g_tw_mode >= TW_MODES) g_tw_mode = 0;
         Row r = { "Tower", k_tw_modes[g_tw_mode], k_tw_help[g_tw_mode], ROW_CHOICE, false, 0.0f, false };
         int x = row("tw_mode_row", r);
         if (x == ROW_RIGHT || x == ROW_PRESS) g_tw_mode = (g_tw_mode + 1) % TW_MODES;
@@ -893,6 +879,12 @@ void footer()
     // What the buttons do, from the right. Triangle restarts when a change waits for it.
     float cy = p.y + F * 2.75f, gh = F * 0.9f, fs = F * 1.0f, x = p.x + w - F * 0.85f;
     std::string waiting = restart_needed();
+    if (custom_music_count() > 0) {      // Touchpad skips to the next song
+        const char *t = "TOUCHPAD x2: NEXT SONG";
+        x -= text_size(d, fs, t).x;
+        text_mid(dl, d, fs, x, cy, kTextSoft, t);
+        x -= F * 1.2f;
+    }
     struct Legend { Glyph g; const char *what; } legend[] = { { G_L1, "PAGES" }, { G_CIRCLE, g_tw_screen ? "BACK" : "CLOSE" }, { G_CROSS, "SELECT" },
                                                               { G_TRIANGLE, "RESTART" } };
     for (const Legend &l : legend) {
@@ -923,6 +915,12 @@ void footer()
             said = g_restart_failed ? "Close the game and start it again to apply your changes."
                  : ui_ticks() < g_restart_until ? "Press Triangle again to restart now." : "Restart to apply your changes.";
         text_mid(dl, f, F * 0.95f, p.x + F * 0.85f, cy, kAmber, said.c_str());
+    } else {
+        char ms[200];
+        custom_music_status(ms, sizeof ms);
+        float room = x - (p.x + F * 0.85f) + F * 0.4f;
+        if (text_size(f, F * 0.95f, ms).x > room) snprintf(ms, sizeof ms, "MUSIC  %d SONGS", custom_music_count());
+        if (text_size(f, F * 0.95f, ms).x <= room) text_mid(dl, f, F * 0.95f, p.x + F * 0.85f, cy, kTextSoft, ms);
     }
     ImGui::Dummy(ImVec2(w, footer_height() - ImGui::GetStyle().ItemSpacing.y));
 }

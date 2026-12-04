@@ -183,6 +183,13 @@ void towers_floor_rules(int tower, int floor, int floors, TowerFloorRules *out)
      * The account service's TowerCPULevel (server relay/accounts/towers.go) is the same level rule; the knobs past
      * Hard are this PC's only (the service never sees them). */
     float t;
+    int real_floor = floor;
+    if (tower == TOWER_WEEKLY && floors > 1)       /* [update 46] the Weekly: floor 1 is where the ramp starts, the top floor is the ramp's top */
+        floor = TOWER_HARD_FLOOR + (floor - 1) * (TOWER_RAMP_TOP - TOWER_HARD_FLOOR) / (floors - 1);
+    else if (TOWER_IS_TEAM(tower) && floors > 1) {      /* [update 48] the Team Towers: a gentle start, hard as you climb */
+        float x = (float)(floor - 1) / (float)(floors - 1);
+        floor = 1 + (int)((float)(TOWER_RAMP_TOP - 1) * x * (1.0f + x) * 0.5f);
+    }
     memset(out, 0, sizeof *out);
     out->cpu_damage = out->cpu_health = 1.0f;
     out->hit_scale = out->max_health = 1.0f;
@@ -196,14 +203,14 @@ void towers_floor_rules(int tower, int floor, int floors, TowerFloorRules *out)
         out->cpu_momentum = TOWER_MAX_MOMENTUM * t;
         out->cpu_health = 1.0f + TOWER_TOP_HEALTH * t;
     }
-    if (towers_is_boss(tower, floor, floors)) boss_extras(out);
+    if (towers_is_boss(tower, real_floor, floors)) boss_extras(out);
     /* offline: the CPU's EXTRA damage eased to 75% (1.0 would be sweeax's exact numbers) */
     out->cpu_damage = 1.0f + (out->cpu_damage - 1.0f) * TOWER_DAMAGE_EASE;
 }
 
 int towers_climber_ok(int tower, int fighter, int new_place)
 {
-    if (tower != TOWER_UPTOWN && tower != TOWER_TEAM && tower != TOWER_WEEKLY) return 1;  /* build 106: the standard Team Tower as Uptown */
+    if (tower != TOWER_UPTOWN && tower != TOWER_TEAM) return 1;      /* [update 49] the Weekly takes every fighter */  /* build 106: the standard Team Tower as Uptown */
     return !new_place && fighter >= 0 && fighter < TOWER_CREATED_FIGHTER;     /* the service's towerStockFighter */
 }
 
@@ -503,7 +510,7 @@ int towers_place_bosses(TowerRun *run)
     if (TOWER_IS_TEAM(run->tower)) return team_bosses(run);
     for (i = 0; i < (int)(sizeof k_final_bosses / sizeof k_final_bosses[0]) && final_id < 0; i++)
         if (roster_at(run, k_final_bosses[i]) >= 0) final_id = k_final_bosses[i];
-    if (run->tower == TOWER_UPTOWN) {
+    if (run->tower == TOWER_UPTOWN || run->tower == TOWER_WEEKLY) {
         if (final_id >= 0) { put_on_floor(run, final_id, run->floors); placed++; }
         return placed;
     }
@@ -665,6 +672,10 @@ void towers_run_floor_rules(const TowerRun *run, int floor, TowerFloorRules *out
     case TOWER_TWIST_ALL_BOSSES: if (!out->boss) boss_extras(out); break;
     default: break;
     }
+    if (run->tower == TOWER_WEEKLY) {       /* [update 46] the week's own health and power for the CPU, from floor 1 */
+        out->cpu_health *= towers_weekly_health(run->seed);
+        out->cpu_damage *= towers_weekly_power(run->seed);
+    }
 }
 
 void towers_iso_week(long long unix_secs, char *out, int size)
@@ -682,4 +693,36 @@ void towers_iso_week(long long unix_secs, char *out, int size)
     }
     week = (int)(d / 7) + 1;
     snprintf(out, (size_t)size, "%04d-W%02d", y, week);
+}
+
+/* ---------------------------------------------------------------- [update 46] the offline Weekly */
+#include <time.h>
+static uint32_t wk_fnv(const char *s) { uint32_t h = 2166136261u; while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; } return h; }
+uint32_t towers_weekly_seed(const char *week) { uint32_t h = wk_fnv(week) ^ 0x57454B4Cu; return h ? h : 1u; }
+void towers_weekly_week_now(char *out, int size) { towers_iso_week((long long)time(NULL), out, size); }
+uint32_t towers_weekly_seed_now(void)
+{
+    char wk[12];
+    towers_iso_week((long long)time(NULL), wk, (int)sizeof wk);
+    return towers_weekly_seed(wk);
+}
+int towers_weekly_twist_for(uint32_t seed) { uint32_t st = seed ^ 0xA5A5A5A5u; return 1 + (int)(towers_next32(&st) % (uint32_t)(TOWER_TWIST_COUNT - 1)); }
+const char *towers_twist_title(int twist)
+{
+    static const char *const t[TOWER_TWIST_COUNT] = { "", "IRON MAN", "HEAVY HANDS", "BLAZIN' HOUR", "GLASS JAW", "BOSS RUSH", "HOME TURF" };
+    return twist > 0 && twist < TOWER_TWIST_COUNT ? t[twist] : "";
+}
+float towers_weekly_health(uint32_t seed) { uint32_t st = seed ^ 0x1111u; return 1.20f + 0.05f * (float)(towers_next32(&st) % 9u); }
+float towers_weekly_power(uint32_t seed) { uint32_t st = seed ^ 0x2222u; return 1.00f + 0.05f * (float)(towers_next32(&st) % 7u); }
+void towers_weekly_setup(TowerRun *run, long long now)
+{
+    long long days = now >= 0 ? now / 86400 : (now - 86399) / 86400;
+    int wd = (int)(((days + 3) % 7 + 7) % 7);           /* 0 Monday .. 6 Sunday */
+    towers_iso_week(now, run->week, (int)sizeof run->week);
+    run->week_end = (days - wd + 7) * 86400;
+    run->twist = towers_weekly_twist_for(run->seed);
+    if (run->twist == TOWER_TWIST_ONE_VENUE && run->venue_n > 1) {      /* HOME TURF: one venue for the week */
+        run->venues[0] = run->venues[run->seed % (uint32_t)run->venue_n];
+        run->venue_n = 1;
+    }
 }

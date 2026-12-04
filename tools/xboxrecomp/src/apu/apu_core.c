@@ -395,6 +395,14 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         }
         if (!g_audio_muted)
             mixer_render(d->monitor.frame_buf, chunk);
+        /* [ps5 port] custom music (src/hooks/custom_music.c): the player's songs, added to the game's mix */
+#if defined(__PROSPERO__)
+        {
+            extern void custom_music_mix(int16_t (*buf)[2], int n) __attribute__((weak));
+            if (custom_music_mix && !g_audio_muted)
+                custom_music_mix(d->monitor.frame_buf, chunk);
+        }
+#endif
 
         for (i = 0; i < chunk && acc_n < buf_size; i++, acc_n++) {
             acc[acc_n][0] = d->monitor.frame_buf[i][0];

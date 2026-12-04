@@ -232,6 +232,16 @@ int towers_run_is_boss(const TowerRun *run, int floor);
 void towers_run_floor_rules(const TowerRun *run, int floor, TowerFloorRules *out);
 /* The ISO week ("2026-W47") of a unix time (UTC), for the last week's board. */
 void towers_iso_week(long long unix_secs, char *out, int size);
+/* [update 46] The offline Weekly: everything from the ISO week of the clock. The seed, the week's twist (1..TOWER_TWIST_COUNT-1), its title, the CPU's
+ * extra health (1.20 .. 1.60) and power (1.00 .. 1.30). The ramp (hard, smarter, stronger) runs over the Weekly's own floors, from floor 1. */
+uint32_t towers_weekly_seed(const char *week);
+uint32_t towers_weekly_seed_now(void);
+void towers_weekly_week_now(char *out, int size);       /* the clock's ISO week ("2026-W49") */
+int towers_weekly_twist_for(uint32_t seed);
+const char *towers_twist_title(int twist);
+float towers_weekly_health(uint32_t seed);
+float towers_weekly_power(uint32_t seed);
+void towers_weekly_setup(TowerRun *run, long long now);
 
 #ifdef __cplusplus
 }

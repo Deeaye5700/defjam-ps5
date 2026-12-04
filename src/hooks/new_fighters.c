@@ -755,6 +755,8 @@ int new_fighters_shelf(int *ids, int max)
     return n;
 }
 
+int new_fighters_grid_cells(void) { return g_list_n; }      /* [ps5 port] the select grid's cells (stock and community), for the pad shortcuts */
+
 static void rebuild_list(void)
 {
     char raw[LIST_MAX][TEXT_MAX];

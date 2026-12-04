@@ -44,6 +44,7 @@ extern "C" {
 #include "input_map.h"
 }
 #include "fighter_banks.h"      // [ps5 port] FFNY Studio fighters: the MORE cell's list (FFNY Online, by sweeax-exe)
+#include "versus_card.h"       // [ps5 port] the loading card of a battle-mode fight
 #include "pc_input.h"
 #include "pc_settings.h"
 #include "pc_ui.h"
@@ -1546,6 +1547,27 @@ bool fighter_list_take_request()
     return true;
 }
 
+// [ps5 port] the note at the top of the character select screens: L2 jumps to the top of the grid, R2 to the bottom (bold, red and blue, small).
+extern "C" int fighter_banks_on_select_grid(void);
+static void grid_hint_draw(const ImVec2 &d)
+{
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    float s = fminf(d.x / 1280.0f, d.y / 720.0f), fs = 20.0f * s;
+    const char *a = "L2  TOP", *b = "R2  BOTTOM";
+    ImVec2 sa = font->CalcTextSizeA(fs, 1e9f, 0.0f, a), sb = font->CalcTextSizeA(fs, 1e9f, 0.0f, b);
+    float gap = 36.0f * s, total = sa.x + gap + sb.x, x = (d.x - total) * 0.5f, y = 8.0f * s;
+    const ImU32 red = IM_COL32(255, 70, 70, 255), blue = IM_COL32(90, 170, 255, 255), shade = IM_COL32(0, 0, 0, 200);
+    dl->AddRectFilled(ImVec2(x - 14.0f * s, y - 4.0f * s), ImVec2(x + total + 14.0f * s, y + sa.y + 4.0f * s), IM_COL32(0, 0, 0, 110), 6.0f * s);
+    for (int pass = 0; pass < 2; pass++) {                  // twice, a pixel apart: bold
+        float o = pass ? 1.0f : 0.0f;
+        dl->AddText(font, fs, ImVec2(x + o + 1.0f, y + 1.0f), shade, a);
+        dl->AddText(font, fs, ImVec2(x + o, y), red, a);
+        dl->AddText(font, fs, ImVec2(x + sa.x + gap + o + 1.0f, y + 1.0f), shade, b);
+        dl->AddText(font, fs, ImVec2(x + sa.x + gap + o, y), blue, b);
+    }
+}
+
 // Draws the list; true when it closed this frame (picked or backed out).
 bool fighter_list_draw(const ImVec2 &display)
 {
@@ -1673,6 +1695,8 @@ int overlay_active(void *)
     bool border = border_tick();
 #if !defined(_WIN32)
     bool card = towers_card_tick();       // [ps5 port] the card between floors
+    card = vs_card_tick() || card;        // [ps5 port] the loading card of a battle-mode fight with community fighters
+    card = fighter_banks_on_select_grid() || card;      // [ps5 port] the note on the character select screens
 #else
     bool card = false;
 #endif
@@ -1754,7 +1778,7 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
 #endif
     bool border = g_border.alpha > 0.0f;
 #if !defined(_WIN32)
-    bool card = g_tc_on >= 0;
+    bool card = g_tc_on >= 0 || vs_card_active() || fighter_banks_on_select_grid();   // [ps5 port] the loading card of a battle-mode fight too; the select screens' note
 #else
     bool card = false;
 #endif
@@ -1798,7 +1822,8 @@ void overlay_draw(const D3D8VkOverlayFrame *f, void *)
     if (fps)
         g_fps.draw(ImGui::GetForegroundDrawList(), io.DisplaySize);
 #if !defined(_WIN32)
-    if (!open && card) towers_card_draw(io.DisplaySize);    // [ps5 port] the card between floors (no input)
+    if (!open && card) { if (vs_card_active()) vs_card_draw(io.DisplaySize); else if (g_tc_on >= 0) towers_card_draw(io.DisplaySize); }
+    if (!open && !g_fl.open && fighter_banks_on_select_grid() && !vs_card_active() && g_tc_on < 0) grid_hint_draw(io.DisplaySize);    // [ps5 port] the loading card / the card between floors (no input)
 #endif
     if (!open) {
         // The frame counter and the border alone: nothing to navigate, nothing dimmed.

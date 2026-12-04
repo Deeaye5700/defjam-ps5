@@ -66,7 +66,40 @@ static void tb_backdrop(ImDrawList *dl, ImVec2 d)
 {
     float t = (float)ImGui::GetTime(), W = d.x, H = d.y;
     dl->AddRectFilled(ImVec2(0, 0), d, IM_COL32(6, 6, 9, 255));
-    if (tb_picture() && g_tb_w > 0 && g_tb_h > 0) {
+    if (tb_picture() && g_tb_w > 0 && g_tb_h > 0 && (float)g_tb_h > (float)g_tb_w * 1.2f) {
+        // [update 41] a tall picture: the screen climbs it slowly, bottom to top and back; its neon signs flicker, its drones bob
+        float cover = (W / (float)g_tb_w) * (1.04f + 0.02f * (0.5f - 0.5f * cosf(t * 6.2832f / 37.0f)));
+        float pw = (float)g_tb_w * cover, ph = (float)g_tb_h * cover;
+        float room = fmaxf(0.0f, ph - H), climb = 0.5f - 0.5f * cosf(t * 6.2832f / 110.0f);
+        float x0 = (W - pw) * 0.5f, y0 = -room * (1.0f - climb);
+        ImVec2 uv0(-x0 / pw, -y0 / ph), uv1((W - x0) / pw, (H - y0) / ph);
+        dl->AddImage(g_tb_tex.GetTexRef(), ImVec2(0, 0), d, uv0, uv1, IM_COL32_WHITE);
+        dl->AddRectFilled(ImVec2(0, 0), d, IM_COL32(0, 0, 0, 96));
+        struct Sign { float fx, fy; int r, g, b; float rad; };
+        static const Sign signs[] = {
+            { 0.586f, 0.076f, 60, 220, 255, 95 }, { 0.592f, 0.149f, 255, 60, 200, 95 }, { 0.540f, 0.465f, 80, 210, 255, 150 },
+            { 0.224f, 0.570f, 255, 60, 200, 80 }, { 0.797f, 0.661f, 60, 220, 255, 80 }, { 0.645f, 0.762f, 255, 60, 200, 85 },
+        };
+        for (int i = 0; i < (int)(sizeof signs / sizeof signs[0]); i++) {
+            const Sign &g = signs[i];
+            float cy = y0 + g.fy * ph, cx = x0 + g.fx * pw;
+            if (cy < -300.0f || cy > H + 300.0f) continue;
+            float fl = 0.78f + 0.22f * sinf(t * (2.0f + tb_hash((unsigned)i, 9) * 3.0f) + (float)i * 1.7f);
+            if (fmodf(t * 0.37f + (float)i * 0.21f, 1.0f) < 0.035f) fl = 0.25f;           // a sign stutters now and then
+            for (int k = 6; k >= 1; k--)
+                dl->AddCircleFilled(ImVec2(cx, cy), g.rad * cover * (float)k / 6.0f * 1.4f, tb_rgba(g.r, g.g, g.b, 0.045f * fl), 28);
+        }
+        static const float drones[2][2] = { { 0.104f, 0.145f }, { 0.833f, 0.109f } };
+        for (int i = 0; i < 2; i++) {
+            float cx = x0 + drones[i][0] * pw + sinf(t * 0.7f + (float)i * 2.0f) * 12.0f * cover;
+            float cy = y0 + drones[i][1] * ph + sinf(t * 1.3f + (float)i) * 7.0f * cover;
+            if (cy < -100.0f || cy > H + 100.0f) continue;
+            bool on = fmodf(t * 1.6f + (float)i * 0.5f, 1.0f) < 0.5f;
+            for (int k = -1; k <= 1; k += 2)
+                dl->AddCircleFilled(ImVec2(cx + (float)k * 34.0f * cover, cy), 4.0f * cover, on ? IM_COL32(120, 235, 255, 255) : IM_COL32(40, 110, 140, 200), 12);
+            dl->AddCircleFilled(ImVec2(cx, cy + 6.0f * cover), 16.0f * cover, tb_rgba(90, 220, 255, on ? 0.16f : 0.06f), 20);
+        }
+    } else if (tb_picture() && g_tb_w > 0 && g_tb_h > 0) {
         float zoom = 1.04f + 0.025f * (0.5f - 0.5f * cosf(t * 6.2832f / 40.0f));
         float cover = fmaxf(W / (float)g_tb_w, H / (float)g_tb_h) * zoom;
         float pw = (float)g_tb_w * cover, ph = (float)g_tb_h * cover;
@@ -271,6 +304,11 @@ static float g_tb_scroll[3];            // the grids' scroll (rows): fighter, pa
 static int g_tb_venue_cur, g_tb_venue = -1;
 static double g_tb_open_at = -1.0;
 static bool g_tb_was_open = false;
+static double g_tb_view_at = 0.0;        /* [update 47] when the page last changed view (cards / set-up) */
+static int g_tb_view_prev = -1;
+static double g_tb_del_at = -1.0;      /* [update 39] START asked once: press it again within 3 s to delete the saved climb */
+static double g_tb_clear_at = -1.0;    /* [update 40] when the TOWER CLEARED screen came up (the number counts up from then) */
+static bool g_tb_prev = false;        /* [update 38] the test: look at the TOWER CLEARED screen without a climb */
 
 static bool tb_pressed(ImGuiKey pad, ImGuiKey key, bool repeat)
 {
@@ -278,11 +316,18 @@ static bool tb_pressed(ImGuiKey pad, ImGuiKey key, bool repeat)
 }
 
 // The saved run of a mode, with the plain screen's rules (a plain Uptown run is not Free For All).
+#define TB_MODES 4          /* [update 46] Single Man, Tag Team, Free For All, The Weekly (mode 3) */
+static uint32_t towers_weekly_seed_wk(void) { return towers_weekly_seed_now(); }
 static bool tb_saved(int mode, TowerRun *out)
 {
     using namespace ps5ui;
     int tower = tw_tower(mode);
     bool have = towers_saved(tower, out) != 0;
+    if (have && mode == 3) {            // a Weekly run of another week is over
+        char wk[12];
+        towers_weekly_week_now(wk, (int)sizeof wk);
+        if (strcmp(out->week, wk)) { towers_forget(tower); have = false; }
+    }
     if (have && mode == TW_FFA && out->twist != 99) have = false;
     if (have && mode != TW_FFA && tower == 1) have = false;
     return have;
@@ -311,6 +356,7 @@ static void tb_start(int mode, bool resume)
     int f1 = g_tw_pick[0] > 0 && g_tw_pick[0] <= n ? pool[g_tw_pick[0] - 1] : -1;
     int f2 = g_tw_pick[1] > 0 && g_tw_pick[1] <= n ? pool[g_tw_pick[1] - 1] : -1;
     if (mode == TW_SINGLE) ok = towers_start(2, f1, 0);
+    else if (mode == 3) ok = towers_start(3, f1, 0);
     else if (mode == TW_TAG) ok = towers_start_team(5, f1, 0, f2, 0);
     else ok = towers_start_ffa(f1, 0);
     if (ok) g_leave_menu = true;
@@ -407,8 +453,8 @@ static void tb_neon(ImDrawList *dl, ImFont *df, float s, float ox, float oy, flo
                     float frac, double now)
 {
     using namespace ps5ui;
-    static const int tc[3][3] = { { 255, 190, 40 }, { 40, 160, 255 }, { 214, 60, 255 } };
-    const int *c = tc[mode < 0 || mode > 2 ? 0 : mode];
+    static const int tc[4][3] = { { 255, 190, 40 }, { 40, 160, 255 }, { 214, 60, 255 }, { 40, 220, 150 } };
+    const int *c = tc[mode < 0 || mode > 3 ? 0 : mode];
     const int N = 10;
     const float top = y0 + 130.0f, pitch = 14.4f, sh = 12.0f;
     const float fade = sel ? 1.0f : 0.82f, bloom = sel ? 1.0f : 0.6f;
@@ -424,29 +470,100 @@ static void tb_neon(ImDrawList *dl, ImFont *df, float s, float ox, float oy, flo
     // the glow behind and under the tower
     for (int g = 5; g >= 1; g--)
         dl->AddCircleFilled(Q(0, (top + ybase) * 0.5f), (44.0f + g * 22.0f) * s, col(1.0f, (0.030f + 0.012f * pulse * (sel ? 1 : 0)) * (6 - g) * bloom), 44);
-    // the floors, from the bottom up: a neon frame with a lit pane inside
+    // [update 43] pixel tower: stacked steel blocks with balconies, lit windows with little fighters, neon signs, a shop at the foot
     for (int i = 0; i < N; i++) {
         float y = ybase - (i + 1) * pitch + (pitch - sh);
         float w = hw(y + sh * 0.5f);
-        bool boss = i == N - 1 || i == 6, on = i < lit;
+        bool boss = i == N - 1 || i == 6, on = i < lit, ledge = (i % 2) == 0, sign = i == 8 || i == 3;
         int bc[3] = { boss ? 255 : c[0], boss ? 214 : c[1], boss ? 70 : c[2] };
         ImVec2 a = Q(-w, y), b = Q(w, y + sh);
-        float rr = sh * 0.5f * s;
-        dl->AddRectFilled(a, b, tb_rgba(6, 8, 20, 0.70f * fade), rr);
+        float rr = 1.6f * s;
+        // the steel block, with its seams
+        ImU32 stl_hi = tb_rgba(62, 68, 98, 0.94f * fade), stl_lo = tb_rgba(26, 30, 48, 0.94f * fade);
+        dl->AddRectFilledMultiColor(a, b, stl_hi, stl_hi, stl_lo, stl_lo);
+        for (int k = 1; k < 5; k++) { float sx = -w + 2.0f * w * (float)k / 5.0f; dl->AddLine(Q(sx, y), Q(sx, y + sh), tb_rgba(10, 12, 24, 0.30f * fade), 0.8f * s); }
+        float wx0 = -w + 5.0f, wx1 = w - 5.0f, wy0 = y + 2.0f, wy1 = y + sh - 2.4f;
         if (on) {
             for (int g = 4; g >= 1; g--)
                 dl->AddRect(ImVec2(a.x - g * 2.0f * s, a.y - g * 2.0f * s), ImVec2(b.x + g * 2.0f * s, b.y + g * 2.0f * s),
                             tb_rgba(bc[0], bc[1], bc[2], (0.07f + 0.03f * pulse * (sel ? 1 : 0)) * (5 - g) * bloom * fade), rr + g * 2.0f * s, 0, 2.4f * s);
-            float fl = sel ? 0.86f + 0.14f * sinf(t * 1.8f + i * 1.7f) : 0.9f;
-            ImU32 lo = boss ? tb_rgba(255, 226, 120, fl * fade) : tb_rgba(150, 175, 255, fl * fade), hi = boss ? tb_rgba(255, 246, 190, fl * fade) : tb_rgba(215, 228, 255, fl * fade);
-            dl->AddRectFilledMultiColor(ImVec2(a.x + 3.0f * s, a.y + 2.5f * s), ImVec2(b.x - 3.0f * s, b.y - 2.5f * s), hi, hi, lo, lo);
-            dl->AddRect(a, b, tb_rgba(bc[0], bc[1], bc[2], fade), rr, 0, 2.2f * s);
-            dl->AddRect(a, b, tb_rgba(255, 255, 255, 0.35f * fade), rr, 0, 0.8f * s);
-        } else {
-            dl->AddRectFilled(ImVec2(a.x + 3.0f * s, a.y + 2.5f * s), ImVec2(b.x - 3.0f * s, b.y - 2.5f * s),
-                              boss ? tb_rgba(150, 110, 10, 0.60f * fade) : tb_rgba(80, 100, 160, 0.26f * fade), rr);
-            dl->AddRect(a, b, tb_rgba(bc[0], bc[1], bc[2], 0.55f * fade), rr, 0, 1.6f * s);
         }
+        if (sign) {
+            // a neon sign instead of a window: CLIMB (cool) / FIGHT (hot)
+            bool cool = i == 8;
+            int sr = cool ? 70 : 255, sg = cool ? 215 : 70, sb = cool ? 255 : 205;
+            float fl = 0.80f + 0.20f * sinf(t * 2.6f + (float)i);
+            if (fmodf(t * 0.31f + (float)i * 0.27f, 1.0f) < 0.04f) fl = 0.3f;
+            ImVec2 q0 = Q(wx0, wy0), q1 = Q(wx1, wy1);
+            dl->AddRectFilled(q0, q1, tb_rgba(8, 8, 22, 0.92f * fade), rr);
+            dl->AddRect(q0, q1, tb_rgba(sr, sg, sb, 0.85f * fl * fade), rr, 0, 1.4f * s);
+            const char *word = cool ? "CLIMB" : "FIGHT";
+            float fs = 8.6f * s;
+            ImVec2 ts = text_size(df, fs, word);
+            float tx = (q0.x + q1.x - ts.x) * 0.5f, ty = (q0.y + q1.y) * 0.5f;
+            text_mid(dl, df, fs, tx - 0.8f * s, ty, tb_rgba(sr, sg, sb, 0.45f * fl * fade), word);
+            text_mid(dl, df, fs, tx, ty, tb_rgba(sr + (255 - sr) / 2, sg + (255 - sg) / 2, sb + (255 - sb) / 2, fl * fade), word);
+        } else if (i == 0) {
+            // the shop at the foot: a striped awning over a warm doorway
+            ImVec2 q0 = Q(wx0, wy0 + 2.4f), q1 = Q(wx1, wy1);
+            dl->AddRectFilledMultiColor(q0, q1, tb_rgba(255, 214, 140, 0.95f * fade), tb_rgba(255, 214, 140, 0.95f * fade), tb_rgba(255, 150, 70, 0.95f * fade), tb_rgba(255, 150, 70, 0.95f * fade));
+            const int ns = 6;
+            for (int k = 0; k < ns; k++) {
+                float sx0 = wx0 + (wx1 - wx0) * (float)k / ns, sx1 = wx0 + (wx1 - wx0) * (float)(k + 1) / ns;
+                dl->AddRectFilled(Q(sx0, wy0), Q(sx1, wy0 + 2.8f), (k % 2) ? tb_rgba(40, 200, 190, fade) : tb_rgba(255, 70, 190, fade));
+            }
+            dl->AddRectFilled(Q(-3.0f, wy0 + 4.0f), Q(3.0f, wy1), tb_rgba(60, 28, 20, 0.85f * fade));
+        } else if (on) {
+            // a lit window with little fighters mixing it up
+            ImVec2 q0 = Q(wx0, wy0), q1 = Q(wx1, wy1);
+            float fl = sel ? 0.86f + 0.14f * sinf(t * 1.8f + (float)i * 1.7f) : 0.9f;
+            ImU32 hi = boss ? tb_rgba(255, 238, 160, fl * fade) : tb_rgba(255, 214, 140, fl * fade);
+            ImU32 lo = boss ? tb_rgba(255, 190, 60, fl * fade) : tb_rgba(255, 150, 80, fl * fade);
+            dl->AddRectFilledMultiColor(q0, q1, hi, hi, lo, lo);
+            int nf = 2 + (i % 2);
+            for (int f = 0; f < nf; f++) {
+                float fx = wx0 + (wx1 - wx0) * ((float)f + 0.5f) / (float)nf + sinf(t * 3.0f + (float)i * 1.3f + (float)f * 2.1f) * (sel ? 1.6f : 0.5f);
+                float dir = (f % 2) ? 1.0f : -1.0f, sw = sinf(t * 5.0f + (float)(i * 3 + f));
+                ImU32 sil = tb_rgba(30, 20, 34, 0.92f * fade);
+                dl->AddRectFilled(Q(fx - 1.3f, wy1 - 4.4f), Q(fx + 1.3f, wy1), sil);
+                dl->AddCircleFilled(Q(fx, wy1 - 5.6f), 1.3f * s, sil, 8);
+                dl->AddLine(Q(fx, wy1 - 3.6f), Q(fx + dir * (2.4f + 0.8f * (sel ? sw : 0.0f)), wy1 - 4.6f - (sel ? 0.8f * sw : 0.0f)), sil, 1.0f * s);
+            }
+            dl->AddLine(Q(0, wy0), Q(0, wy1), tb_rgba(40, 24, 30, 0.55f * fade), 0.8f * s);
+        } else {
+            ImVec2 q0 = Q(wx0, wy0), q1 = Q(wx1, wy1);
+            dl->AddRectFilled(q0, q1, boss ? tb_rgba(150, 110, 10, 0.60f * fade) : tb_rgba(60, 84, 150, 0.34f * fade));
+            dl->AddLine(Q(wx0 + 2.0f, wy1 - 1.0f), Q(wx0 + 8.0f, wy0 + 1.0f), tb_rgba(150, 190, 255, 0.28f * fade), 1.0f * s);
+            dl->AddLine(Q(0, wy0), Q(0, wy1), tb_rgba(10, 12, 24, 0.55f * fade), 0.8f * s);
+        }
+        // the neon frame, as before
+        dl->AddRect(a, b, tb_rgba(bc[0], bc[1], bc[2], on ? fade : 0.55f * fade), rr, 0, on ? 2.0f * s : 1.5f * s);
+        if (on) dl->AddRect(a, b, tb_rgba(255, 255, 255, 0.30f * fade), rr, 0, 0.8f * s);
+        // a balcony under the floor: a slab with a lit edge and a railing
+        if (ledge) {
+            dl->AddRectFilled(Q(-w - 5.0f, y + sh - 1.6f), Q(w + 5.0f, y + sh + 0.9f), tb_rgba(18, 20, 34, 0.96f * fade));
+            dl->AddLine(Q(-w - 5.0f, y + sh - 1.6f), Q(w + 5.0f, y + sh - 1.6f), tb_rgba(bc[0], bc[1], bc[2], (on ? 0.8f : 0.4f) * fade), 1.0f * s);
+            for (int k = 0; k < 6; k++) { float rx = -w - 4.0f + (2.0f * w + 8.0f) * (float)k / 5.0f; dl->AddLine(Q(rx, y + sh - 3.6f), Q(rx, y + sh - 1.6f), tb_rgba(150, 160, 200, 0.45f * fade), 0.7f * s); }
+        }
+    }
+    // a mast on top (the Single Man tower has its crown instead), its light blinking
+    if (mode != 0) {
+        float mt = top - 15.0f;
+        dl->AddLine(Q(0, top), Q(0, mt), tb_rgba(150, 160, 200, 0.85f * fade), 1.4f * s);
+        dl->AddLine(Q(-4, top - 7.0f), Q(4, top - 7.0f), tb_rgba(150, 160, 200, 0.7f * fade), 1.0f * s);
+        bool blink = fmodf(t * 1.1f, 1.0f) < 0.5f;
+        dl->AddCircleFilled(Q(0, mt), 2.0f * s, blink ? tb_rgba(255, 70, 70, fade) : tb_rgba(120, 30, 30, fade), 10);
+        if (blink) dl->AddCircleFilled(Q(0, mt), 5.0f * s, tb_rgba(255, 60, 60, 0.22f * fade), 14);
+    }
+    // a pair of drones circling the tower
+    for (int dn = 0; dn < 2; dn++) {
+        float ang = t * (0.55f + 0.1f * dn) + dn * 3.1416f, dx = (hw(top) + 24.0f) * sinf(ang), dy = top + 22.0f + 38.0f * dn + 5.0f * sinf(t * 1.7f + dn);
+        if (cosf(ang) < 0.0f) continue;                      // behind the tower
+        ImVec2 q = Q(dx, dy);
+        dl->AddLine(ImVec2(q.x - 4.0f * s, q.y - 2.0f * s), ImVec2(q.x + 4.0f * s, q.y - 2.0f * s), tb_rgba(190, 200, 230, 0.9f * fade), 1.0f * s);
+        dl->AddCircleFilled(q, 1.9f * s, tb_rgba(20, 24, 40, 0.95f * fade), 8);
+        bool on2 = fmodf(t * 2.0f + dn * 0.5f, 1.0f) < 0.5f;
+        dl->AddCircleFilled(q, 1.0f * s, on2 ? tb_rgba(120, 235, 255, fade) : tb_rgba(40, 110, 140, 0.8f * fade), 6);
     }
     // the posts down the sides
     for (int sd = -1; sd <= 1; sd += 2) {
@@ -526,7 +643,7 @@ static void tb_neon(ImDrawList *dl, ImFont *df, float s, float ox, float oy, flo
             dl->AddLine(ImVec2(p.x - r, p.y), ImVec2(p.x + r, p.y), tb_rgba(255, 255, 255, 0.9f * fade), 1.3f * s);
             dl->AddLine(ImVec2(p.x, p.y - r), ImVec2(p.x, p.y + r), tb_rgba(255, 255, 255, 0.9f * fade), 1.3f * s);
         } else {
-            const char *word = mode == 1 ? "TT" : "FFA";
+            const char *word = mode == 1 ? "TT" : mode == 3 ? "WK" : "FFA";
             float fs = 42.0f * s, w = text_size(df, fs, word).x;
             for (int g = 0; g < 8; g++)
                 text_mid(dl, df, fs, ox + cx * s - w * 0.5f + cosf(g * 0.7854f) * 3.6f * s, oy + (ty - 14) * s + sinf(g * 0.7854f) * 3.6f * s, col(1.0f, 0.22f * bloom), word);
@@ -540,14 +657,15 @@ static bool towers_hub_draw(ImVec2 d)
 {
     using namespace ps5ui;
     static int pool[512], list[520], vlist[96];
-    static const char *const k_title[TW_MODES] = { "SINGLE MAN", "TAG TEAM", "FREE FOR ALL" };
-    static const char *const k_blurb[TW_MODES] = {
+    static const char *const k_title[TB_MODES] = { "SINGLE MAN", "TAG TEAM", "FREE FOR ALL", "THE WEEKLY" };
+    static const char *const k_blurb[TB_MODES] = {
         "One fighter. Up to 100 floors. Every win takes you higher.",
         "You and a partner, CPU or Player 2. Bosses wait on floors 10, 20 and 30.",
         "Four-way brawls. Twenty floors, three new rivals each time.",
+        "New every week. 35 floors, random fighters, a hard CPU from floor one.",
     };
-    static const int k_col[TW_MODES][3] = { { 255, 150, 40 }, { 80, 190, 255 }, { 255, 60, 170 } };
-    static const int k_floors[TW_MODES] = { 100, 36, 20 };
+    static const int k_col[TB_MODES][3] = { { 255, 150, 40 }, { 80, 190, 255 }, { 255, 60, 170 }, { 60, 230, 160 } };
+    static const int k_floors[TB_MODES] = { 100, 36, 20, 35 };
     static const char *const k_mod_name[3] = { "NO HEALING", "ONE VENUE", "NO BLAZINS" };
     static const char *const k_mod_what[3] = { "Your health carries over from fight to fight: no refill after a win.",
                                                "Every floor is fought at one venue. You choose which on the VENUE tab.",
@@ -582,6 +700,11 @@ static bool towers_hub_draw(ImVec2 d)
 
     TowersView v;
     towers_view(&v);
+    if (g_tb_prev) {
+        v.state = TOWERS_CLEARED; v.floors = 40; v.floor = 41; v.new_best = 1; v.best = 40; v.climb_ms = 1847000u; v.seed = 0x1D5EEDu;
+        v.team = g_tw_mode == TW_TAG; v.fighter2 = 1; v.last_opponent = -1;
+        if (v.fighter < 0) v.fighter = 0;
+    }
     bool over = v.state == TOWERS_LOST || v.state == TOWERS_CLEARED;
     TowerRun saved;
     bool have = tb_saved(g_tw_mode, &saved);
@@ -594,7 +717,7 @@ static bool towers_hub_draw(ImVec2 d)
     int tabs[5], nt = 0;
     tabs[nt++] = TBT_FIGHTER;
     if (tag) tabs[nt++] = TBT_PARTNER;
-    tabs[nt++] = TBT_MODS;
+    if (g_tw_mode != 3) tabs[nt++] = TBT_MODS;     // [update 46] the Weekly has its own twist, not the modifiers
     if (g_tw_mods & TOWER_MOD_ONEVENUE) tabs[nt++] = TBT_VENUE;
     tabs[nt++] = TBT_START;
     if (g_tb_tab >= nt) g_tb_tab = nt - 1;
@@ -608,19 +731,36 @@ static bool towers_hub_draw(ImVec2 d)
     // ---- input and the grids' picks
     int pick_cur = -2;
     bool start_now = false;
-    if (live && over) {
+    if (live && over && g_tb_prev) {
+        if (tb_pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter, false) || tb_pressed(ImGuiKey_GamepadFaceRight, ImGuiKey_Escape, false)) g_tb_prev = false;
+    } else if (live && over) {
         if (tb_pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter, false)) { towers_done(); g_tb_view = TB_VIEW_TOWERS; }
         else if (tb_pressed(ImGuiKey_GamepadFaceRight, ImGuiKey_Escape, false)) { towers_done(); leave = true; }
     } else if (live && g_tb_view == TB_VIEW_TOWERS) {
-        if (tb_pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow, true)) g_tw_mode = (g_tw_mode + TW_MODES - 1) % TW_MODES;
-        if (tb_pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow, true)) g_tw_mode = (g_tw_mode + 1) % TW_MODES;
+        if (tb_pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow, true)) g_tw_mode = (g_tw_mode + TB_MODES - 1) % TB_MODES;
+        if (tb_pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow, true)) g_tw_mode = (g_tw_mode + 1) % TB_MODES;
         if (tb_pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter, false) && !few) {
             if (have) tb_start(g_tw_mode, true); else { g_tb_view = TB_VIEW_SETUP; g_tb_tab = 0; g_tb_filter = 0; }
         }
         if (have && !few && tb_pressed(ImGuiKey_GamepadFaceUp, ImGuiKey_N, false)) { g_tb_view = TB_VIEW_SETUP; g_tb_tab = 0; g_tb_filter = 0; }
-        if (tb_pressed(ImGuiKey_GamepadFaceLeft, ImGuiKey_M, false) && !few) {
+        if (tb_pressed(ImGuiKey_GamepadFaceLeft, ImGuiKey_M, false) && !few && g_tw_mode != 3) {
             g_tb_view = TB_VIEW_SETUP; g_tb_filter = 0;
             g_tb_tab = tag ? 2 : 1;                         // the MODIFIERS tab
+        }
+        {   // [update 39] the test: tap L1, R1, L1, R1 (or P on a keyboard) to look at the TOWER CLEARED screen
+            static int s_seq = 0; static double s_seq_t = 0.0;
+            bool l1 = ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false), r1 = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false);
+            if (s_seq && now - s_seq_t > 2.5) s_seq = 0;
+            if (l1 != r1) {
+                if ((s_seq % 2 == 0) == l1) { s_seq++; s_seq_t = now; }
+                else { s_seq = l1 ? 1 : 0; s_seq_t = now; }
+            }
+            if (s_seq >= 4) s_seq = 0;      // [update 45] the preview shortcut is gone
+        }
+        if (g_tb_del_at > 0.0 && (now - g_tb_del_at > 3.0 || !have)) g_tb_del_at = -1.0;
+        if (have && tb_pressed(ImGuiKey_GamepadStart, ImGuiKey_Delete, false)) {
+            if (g_tb_del_at > 0.0) { towers_forget(tw_tower(g_tw_mode)); g_tb_del_at = -1.0; }
+            else g_tb_del_at = now;
         }
         if (tb_pressed(ImGuiKey_GamepadFaceRight, ImGuiKey_Escape, false)) leave = true;
         g_tb_venue = -1;
@@ -640,23 +780,72 @@ static bool towers_hub_draw(ImVec2 d)
         if (tab == TBT_START && tb_pressed(ImGuiKey_GamepadFaceDown, ImGuiKey_Enter, false) && !few) start_now = true;
     }
 
+    if (g_tb_view != g_tb_view_prev) { g_tb_view_prev = g_tb_view; g_tb_view_at = now; }
     // ---- the picture, the rain
     tb_backdrop(dl, d);
 
     // ---- the results of a run
+    if (!over) g_tb_clear_at = -1.0;
     if (over) {
-        const TowerRun *run = towers_run();
+        if (g_tb_clear_at < 0.0) g_tb_clear_at = now;
+        const TowerRun *run = g_tb_prev ? nullptr : towers_run();
         bool cleared = v.state == TOWERS_CLEARED;
         int beaten = cleared ? v.floors : (v.last_floor > 0 ? v.last_floor - 1 : v.floor - 1);
         if (beaten < 0) beaten = 0;
         bool ffa = towers_run_is_ffa() != 0;
-        const char *mode = ffa ? "FREE FOR ALL" : v.team ? "TAG TEAM" : "SINGLE MAN";
+        const char *mode = ffa ? "FREE FOR ALL" : v.tower == TOWER_WEEKLY ? "THE WEEKLY" : v.team ? "TAG TEAM" : "SINGLE MAN";
         ImU32 hot = cleared ? IM_COL32(255, 210, 74, 255) : IM_COL32(255, 80, 80, 255);
-        text_mid(dl, df, 22.0f * s, ox + 48 * s, oy + 40 * s, IM_COL32(255, 150, 40, 255), mode);
-        text_mid(dl, df, 80.0f * s, ox + 48 * s, oy + 100 * s, hot, cleared ? "TOWER CLEARED" : "RUN OVER");
-        snprintf(a, sizeof a, "%d", beaten);
+        const float tt = (float)now;
+        // [update 40] a word that shimmers: a light runs along the letters (returns the width)
+        auto shine = [&](const char *str, float fs, float x, float y, int r, int g, int b, float speed) -> float {
+            char one[2] = { 0, 0 };
+            float cx = x;
+            for (int i = 0; str[i]; i++) {
+                one[0] = str[i];
+                float k = sinf(tt * speed - (float)i * 0.42f);
+                k = k > 0.0f ? powf(k, 8.0f) : 0.0f;
+                text_mid(dl, df, fs, cx + 2.0f * s, y + 2.0f * s, IM_COL32(r, g, b, 55 + (int)(60 * k)), one);
+                text_mid(dl, df, fs, cx, y, IM_COL32(r + (int)((255 - r) * k), g + (int)((255 - g) * k), b + (int)((255 - b) * k), 255), one);
+                cx += text_size(df, fs, one).x;
+            }
+            return cx - x;
+        };
+        if (cleared) {
+            // confetti and sparkles drifting down the whole screen
+            for (int k = 0; k < 72; k++) {
+                unsigned h = (unsigned)(k + 1) * 2654435761u;
+                float fx = (float)((h >> 8) & 1023) / 1023.0f, fy = (float)((h >> 18) & 1023) / 1023.0f, sp = 38.0f + (float)(h & 63) * 2.0f;
+                float x = fx * 1280.0f + sinf(tt * 0.8f + (float)k) * 18.0f, y = fmodf(fy * 760.0f + tt * sp, 760.0f) - 20.0f;
+                int al = 80 + (int)(110.0f * (0.5f + 0.5f * sinf(tt * 3.0f + (float)k)));
+                int c = k % 4;
+                ImU32 col = c == 0 ? IM_COL32(255, 210, 74, al) : c == 1 ? IM_COL32(255, 150, 40, al) : c == 2 ? IM_COL32(255, 255, 255, al) : IM_COL32(110, 200, 255, al);
+                if (k % 3 == 0) {
+                    float z = 5.0f + 4.0f * (0.5f + 0.5f * sinf(tt * 4.0f + (float)k));
+                    dl->AddRectFilled(P(x - z, y - 1), P(x + z, y + 1), col);
+                    dl->AddRectFilled(P(x - 1, y - z), P(x + 1, y + z), col);
+                } else {
+                    float w = 2.5f + 4.0f * fabsf(cosf(tt * 3.0f + (float)k));
+                    dl->AddRectFilled(P(x - w, y - 4), P(x + w, y + 4), col);
+                }
+            }
+            shine("CONGRATULATIONS!  YOU GOT A V FOR VENDETTA!", 26.0f * s, ox + 48 * s, oy + 30 * s, 255, 150, 40, 3.0f);
+            shine("CHAMPION!", 66.0f * s, ox + 48 * s, oy + 86 * s, 255, 210, 74, 3.6f);
+            float kw = shine("KING OF NEW YORK", 34.0f * s, ox + 48 * s, oy + 142 * s, 244, 236, 224, 2.6f);
+            shine("TOWER CLEARED!", 34.0f * s, ox + 48 * s + kw + 26 * s, oy + 142 * s, 255, 210, 74, 3.2f);
+        } else {
+            text_mid(dl, df, 22.0f * s, ox + 48 * s, oy + 40 * s, IM_COL32(255, 150, 40, 255), mode);
+            text_mid(dl, df, 80.0f * s, ox + 48 * s, oy + 100 * s, hot, "RUN OVER");
+        }
+        char full[16];
+        snprintf(full, sizeof full, "%d", beaten);
+        {   // [update 40] the floors count up
+            int shown = beaten;
+            if (cleared && !g_tb_prev) { float q = fminf(1.0f, (float)(now - g_tb_clear_at) / 1.6f); shown = (int)(beaten * (1.0f - (1.0f - q) * (1.0f - q))); }
+            else if (cleared) { float q = fminf(1.0f, (float)(now - g_tb_clear_at) / 1.6f); shown = (int)(beaten * (1.0f - (1.0f - q) * (1.0f - q))); }
+            snprintf(a, sizeof a, "%d", shown);
+        }
         text_mid(dl, df, 150.0f * s, ox + 48 * s, oy + 250 * s, IM_COL32(244, 236, 224, 255), a);
-        float bw = text_size(df, 150.0f * s, a).x;
+        float bw = text_size(df, 150.0f * s, full).x;
         snprintf(a, sizeof a, "OF %d FLOORS BEATEN", v.floors);
         text_mid(dl, df, 26.0f * s, ox + 48 * s + bw + 18 * s, oy + 262 * s, IM_COL32(190, 184, 172, 255), a);
         if (v.new_best) text_mid(dl, df, 26.0f * s, ox + 48 * s + bw + 18 * s, oy + 224 * s, IM_COL32(255, 210, 74, 255), "A NEW BEST RUN");
@@ -701,6 +890,7 @@ static bool towers_hub_draw(ImVec2 d)
                 text_mid(dl, df, 24.0f * s, ox + 1210 * s - text_size(df, 24.0f * s, val).x, oy + (y + 32 + i * 40) * s, IM_COL32(244, 236, 224, 255), val);
             };
             int i = 0;
+            if (cleared) line(i++, "MODE", mode);
             if (!cleared) {
                 snprintf(a, sizeof a, "FLOOR %d", v.last_floor > 0 ? v.last_floor : v.floor);
                 line(i++, "LOST ON", v.left_fight ? "LEFT THE FIGHT" : v.draw_loss ? "A SECOND DRAW" : a);
@@ -714,8 +904,32 @@ static bool towers_hub_draw(ImVec2 d)
             snprintf(a, sizeof a, "%s%s%s%s", (mods & TOWER_MOD_NOHEAL) ? "NO HEALING " : "", (mods & TOWER_MOD_ONEVENUE) ? "ONE VENUE " : "",
                      (mods & TOWER_MOD_NOBLAZIN) ? "NO BLAZINS" : "", mods ? "" : "NONE");
             line(i++, "MODIFIERS", a);
-            snprintf(a, sizeof a, "%08X", v.seed);
-            line(i++, "SEED", a);
+        }
+        if (cleared) {          // [update 38] try a modifier, and the thank-yous
+            float x = 430, y = 330;
+            int mm = towers_run_mods();
+            float pul = 0.5f + 0.5f * sinf(tt * 3.0f);
+            for (int g = 4; g >= 1; g--)
+                dl->AddRect(P(x - g * 3, y - g * 3), P(x + 400 + g * 3, y + 190 + g * 3), IM_COL32(255, 210, 74, (int)(14.0f * (5 - g) * (0.4f + 0.6f * pul))), 16 * s, 0, 3.0f * s);
+            tb_glass(dl, P(x, y), P(x + 400, y + 190), 12 * s, 0.7f, IM_COL32(255, 210, 74, 150 + (int)(105.0f * pul)));
+            dl->PushClipRect(P(x, y), P(x + 400, y + 190), true);
+            {   float sx = x - 80 + fmodf(tt * 190.0f, 640.0f);
+                dl->AddRectFilledMultiColor(P(sx, y), P(sx + 70, y + 190), IM_COL32(255, 255, 255, 0), IM_COL32(255, 244, 200, 46), IM_COL32(255, 244, 200, 46), IM_COL32(255, 255, 255, 0)); }
+            dl->PopClipRect();
+            text_mid(dl, df, 24.0f * s, ox + (x + 22) * s, oy + (y + 34) * s, IM_COL32(255, 210, 74, 255), g_tb_prev || !mm ? "NOW TRY A TOWER WITH A MODIFIER" : "TRY EVEN MORE MODIFIERS");
+            text_mid(dl, df, 20.0f * s, ox + (x + 22) * s, oy + (y + 78) * s, IM_COL32(244, 236, 224, 255), "NO HEALING   -   health carries over");
+            text_mid(dl, df, 20.0f * s, ox + (x + 22) * s, oy + (y + 110) * s, IM_COL32(244, 236, 224, 255), "ONE VENUE   -   every floor, one ring");
+            text_mid(dl, df, 20.0f * s, ox + (x + 22) * s, oy + (y + 142) * s, IM_COL32(244, 236, 224, 255), "NO BLAZINS   -   win it the hard way");
+            const char *cr = "MADE BY DEEAYE5700   -   THANK YOU SWEAAX AND ELRIPALDA";
+            shine(cr, 18.0f * s, ox + 640 * s - text_size(df, 18.0f * s, cr).x * 0.5f, oy + 703 * s, 255, 210, 74, 2.2f);
+            {   // [update 41] where the custom fighters come from
+                float bx = 430, by = 534;
+                float pu = 0.5f + 0.5f * sinf(tt * 2.4f);
+                tb_glass(dl, P(bx, by), P(bx + 420, by + 104), 12 * s, 0.7f, IM_COL32(80, 210, 255, 130 + (int)(100.0f * pu)));
+                shine("ADD CUSTOM CHARS THROUGH FFNY STUDIO", 19.0f * s, ox + (bx + 20) * s, oy + (by + 30) * s, 80, 210, 255, 2.8f);
+                text_mid(dl, df, 18.0f * s, ox + (bx + 20) * s, oy + (by + 62) * s, IM_COL32(244, 236, 224, 255), "GET IT HERE:");
+                dl->AddText(bf, 20.0f * s, ImVec2(ox + (bx + 20) * s, oy + (by + 72) * s), IM_COL32(255, 210, 74, 255), "https://discord.gg/FqZe5SVs2");
+            }
         }
         // the legend
         {
@@ -744,9 +958,9 @@ static bool towers_hub_draw(ImVec2 d)
 
     if (g_tb_view == TB_VIEW_TOWERS) {
         // ---- the three cards
-        for (int m = 0; m < TW_MODES; m++) {
+        for (int m = 0; m < TB_MODES; m++) {
             bool sel = m == g_tw_mode;
-            float x = 48 + m * 404.0f, y = 120 + (sel ? -8.0f : 0.0f), w = 380, h = 340;
+            float x = 48 + m * 298.0f, y = 120 + (sel ? -8.0f : 0.0f), w = 288, h = 340;
             ImU32 col = IM_COL32(k_col[m][0], k_col[m][1], k_col[m][2], 255);
             ImVec2 p0 = P(x, y), p1 = P(x + w, y + h);
             if (sel) {
@@ -754,9 +968,9 @@ static bool towers_hub_draw(ImVec2 d)
                     dl->AddRect(ImVec2(p0.x - g * 3 * s, p0.y - g * 3 * s), ImVec2(p1.x + g * 3 * s, p1.y + g * 3 * s),
                                 tb_rgba(k_col[m][0], k_col[m][1], k_col[m][2], 0.07f * (6 - g)), 16 * s, 0, 3.0f * s);
             }
-            tb_glass(dl, p0, p1, 14 * s, sel ? 0.72f : 0.55f, sel ? col : IM_COL32(255, 255, 255, 46));
-            text_mid(dl, df, 40.0f * s, p0.x + 20 * s, p0.y + 38 * s, sel ? col : tb_rgba(k_col[m][0], k_col[m][1], k_col[m][2], 0.7f), k_title[m]);
-            dl->AddText(bf, 17.0f * s, ImVec2(p0.x + 20 * s, p0.y + 68 * s), IM_COL32(205, 196, 182, sel ? 255 : 190), k_blurb[m], nullptr, (w - 40) * s);
+            tb_glass(dl, p0, p1, 14 * s, sel ? 0.44f : 0.30f, sel ? col : IM_COL32(255, 255, 255, 46));
+            text_mid(dl, df, 31.0f * s, p0.x + 18 * s, p0.y + 36 * s, sel ? col : tb_rgba(k_col[m][0], k_col[m][1], k_col[m][2], 0.7f), k_title[m]);
+            dl->AddText(bf, 17.0f * s, ImVec2(p0.x + 18 * s, p0.y + 64 * s), IM_COL32(205, 196, 182, sel ? 255 : 190), k_blurb[m], nullptr, (w - 36) * s);
             // the tower: a column of floors, lit up to the saved run (or the best run), the gold ones are bosses
             TowerRun sv;
             bool hv = tb_saved(m, &sv);
@@ -764,9 +978,9 @@ static bool towers_hub_draw(ImVec2 d)
             float frac = hv && sv.floors > 0 ? (float)(sv.floor - 1) / (float)sv.floors : (float)best / (float)k_floors[m];
             tb_neon(dl, df, s, ox, oy, x + w * 0.5f, y, sel, m, frac, now);      // the neon tower (update 17)
             if (hv) snprintf(a, sizeof a, "FLOOR %d / %d", sv.floor, sv.floors); else snprintf(a, sizeof a, "BEST %d", best);
-            text_mid(dl, df, 24.0f * s, p0.x + 20 * s, p1.y - 26 * s, IM_COL32(255, 210, 74, 255), a);
+            text_mid(dl, df, 20.0f * s, p0.x + 16 * s, p1.y - 24 * s, IM_COL32(255, 210, 74, 255), a);
             const char *tag2 = hv ? "SAVED RUN" : "NEW CLIMB";
-            text_mid(dl, df, 22.0f * s, p1.x - 20 * s - text_size(df, 22.0f * s, tag2).x, p1.y - 26 * s,
+            text_mid(dl, df, 17.0f * s, p1.x - 16 * s - text_size(df, 17.0f * s, tag2).x, p1.y - 24 * s,
                      hv ? IM_COL32(120, 230, 150, 255) : IM_COL32(190, 184, 172, 255), tag2);
         }
         // ---- what the next climb is set to
@@ -787,13 +1001,22 @@ static bool towers_hub_draw(ImVec2 d)
                 text_mid(dl, df, 24.0f * s, ox + 520 * s, oy + (y + 30) * s, IM_COL32(236, 228, 214, 255), a);
             }
             int mods = g_tw_mods;
+            if (g_tw_mode == 3) {       // [update 46] this week's twist and the CPU's extras
+                char wkn[12];
+                towers_weekly_week_now(wkn, (int)sizeof wkn);
+                uint32_t wsd = towers_weekly_seed(wkn);
+                mods = 1;
+                snprintf(a, sizeof a, "THIS WEEK  %s     CPU HEALTH +%d%%     CPU POWER +%d%%", towers_twist_title(towers_weekly_twist_for(wsd)),
+                         (int)((towers_weekly_health(wsd) - 1.0f) * 100.0f + 0.5f), (int)((towers_weekly_power(wsd) - 1.0f) * 100.0f + 0.5f));
+            } else
             snprintf(a, sizeof a, "MODIFIERS  %s%s%s%s", (mods & TOWER_MOD_NOHEAL) ? "NO HEALING   " : "", (mods & TOWER_MOD_ONEVENUE) ? "ONE VENUE   " : "",
                      (mods & TOWER_MOD_NOBLAZIN) ? "NO BLAZINS" : "", mods ? "" : "NONE");
             text_mid(dl, df, 24.0f * s, ox + 70 * s, oy + (y + 66) * s, mods ? IM_COL32(255, 90, 160, 255) : IM_COL32(170, 162, 150, 255), a);
             snprintf(a, sizeof a, "%d FIGHTERS", n);
             text_mid(dl, df, 18.0f * s, ox + 1212 * s - text_size(df, 18.0f * s, a).x, oy + (y + 66) * s, IM_COL32(150, 144, 134, 255), a);
             dl->AddText(bf, 16.0f * s, ImVec2(ox + 70 * s, oy + (y + 84) * s), IM_COL32(170, 162, 150, 255),
-                        have ? "Cross continues the saved run. Triangle starts a new climb: pick the fighter, the modifiers and the venue first."
+                        g_tw_mode == 3 ? towers_twist_text(towers_weekly_twist_for(towers_weekly_seed_wk()))
+                        : have ? "Cross continues the saved run. Triangle starts a new climb: pick the fighter, the modifiers and the venue first."
                              : "Cross opens the set-up: pick the fighter, the modifiers and the venue, then start.");
         }
     } else {
@@ -833,11 +1056,11 @@ static bool towers_hub_draw(ImVec2 d)
             snprintf(a, sizeof a, "%d FIGHTERS", cnt - 1);
             text_mid(dl, df, 18.0f * s, ox + (cx + 8) * s, oy + 175 * s, IM_COL32(150, 144, 134, 255), a);
             if (tab == TBT_PARTNER) {
-                snprintf(a, sizeof a, "PARTNER IS  %s", g_tw_partner_cpu ? "CPU" : "PLAYER 2");
+                snprintf(a, sizeof a, "PARTNER IS  %s   (SQUARE: %s)", g_tw_partner_cpu ? "CPU" : "PLAYER 2", g_tw_partner_cpu ? "PLAYER 2" : "CPU");
                 float pw = text_size(df, 20.0f * s, a).x / s;
                 text_mid(dl, df, 20.0f * s, ox + (1212 - pw) * s, oy + 175 * s, IM_COL32(255, 210, 74, 255), a);
             }
-            int got = tb_grid(dl, s, ox, oy, 70, 198, 1140, 428, pool, list, cnt, g_tw_pick[slot], &g_tb_cur[slot], &g_tb_scroll[slot], live, accent);
+            int got = tb_grid(dl, s, ox, oy, 70, 198, 1140, 428, pool, list, cnt, g_tw_pick[slot], &g_tb_cur[slot], &g_tb_scroll[slot], live && now - g_tb_view_at > 0.25, accent);
             if (got >= 0 && got < cnt) {
                 g_tw_pick[slot] = list[got] + 1;              // -1 (RANDOM) + 1 = 0
                 g_tb_tab = (g_tb_tab + 1) % nt;
@@ -937,15 +1160,32 @@ static bool towers_hub_draw(ImVec2 d)
         }
     }
 
+    if (g_tb_view == TB_VIEW_TOWERS) {      // [update 41] everyone's names, under the cards, see-through
+        const char *cr = "MADE BY DEEAYE5700   -   BUILT ON THE WORK OF SWEEAX   -   THANK YOU ELRIPALDA";
+        float fs = 19.0f * s, pu = 0.5f + 0.5f * sinf((float)now * 1.6f);
+        ImVec2 ts = text_size(df, fs, cr);
+        text_mid(dl, df, fs, ox + 640 * s - ts.x * 0.5f, oy + 628 * s, IM_COL32(255, 210, 74, 120 + (int)(70.0f * pu)), cr);
+        {   // [update 44] where the custom fighters come from, under the credits
+            const char *l1 = "ADD CUSTOM CHARS THROUGH FFNY STUDIO  -  GET HERE:  ", *url = "https://discord.gg/FqZe5SVs2";
+            float f2 = 17.0f * s;
+            ImVec2 w1 = text_size(df, f2, l1), w2 = bf->CalcTextSizeA(f2 * 1.05f, FLT_MAX, 0.0f, url);
+            float x2 = ox + 640 * s - (w1.x + w2.x) * 0.5f;
+            text_mid(dl, df, f2, x2, oy + 651 * s, IM_COL32(80, 210, 255, 130 + (int)(80.0f * pu)), l1);
+            dl->AddText(bf, f2 * 1.05f, ImVec2(x2 + w1.x, oy + 651 * s - w2.y * 0.5f), IM_COL32(255, 210, 74, 150 + (int)(80.0f * pu)), url);
+        }
+    }
+
     // ---- the legend, an error
     {
         float cy = oy + 674 * s, gh = 24.0f * s, fs = 20.0f * s, x = ox + 48 * s;
         struct Item { int g; const char *what; };      // g: a Glyph, or -1 for words alone
-        Item cards[4] = { { G_CROSS, have ? "CONTINUE" : "SET UP" }, { G_TRIANGLE, have ? "NEW CLIMB" : "" }, { G_SQUARE, "MODIFIERS" }, { G_CIRCLE, "BACK" } };
-        Item setup[5] = { { G_CROSS, tab == TBT_START ? "START" : tab == TBT_MODS ? "SWITCH" : "PICK" }, { G_TRIANGLE, "START NOW" },
-                          { G_L1, "TABS" }, { -1, tab == TBT_FIGHTER || tab == TBT_PARTNER ? "L2 R2  FILTER" : "" }, { G_CIRCLE, "BACK" } };
+        Item cards[5] = { { G_CROSS, have ? "CONTINUE" : "SET UP" }, { G_TRIANGLE, have ? "NEW CLIMB" : "" }, { G_SQUARE, "MODIFIERS" }, { G_CIRCLE, "BACK" },
+                          { -1, have ? (g_tb_del_at > 0.0 ? "START: PRESS AGAIN TO DELETE" : "START: DELETE SAVED CLIMB") : "" } };
+        Item setup[6] = { { G_CROSS, tab == TBT_START ? "START" : tab == TBT_MODS ? "SWITCH" : "PICK" }, { G_TRIANGLE, "START NOW" },
+                          { G_L1, "TABS" }, { -1, tab == TBT_FIGHTER || tab == TBT_PARTNER ? "L2 R2  FILTER" : "" },
+                          { G_SQUARE, tab == TBT_PARTNER ? (g_tw_partner_cpu ? "SWITCH TO PLAYER 2" : "SWITCH TO CPU") : "" }, { G_CIRCLE, "BACK" } };
         const Item *it = g_tb_view == TB_VIEW_TOWERS ? cards : setup;
-        int cnt = g_tb_view == TB_VIEW_TOWERS ? 4 : 5;
+        int cnt = g_tb_view == TB_VIEW_TOWERS ? 5 : 6;
         for (int i = 0; i < cnt; i++) {
             if (!it[i].what[0]) continue;
             if (it[i].g < 0) { text_mid(dl, df, fs, x, cy, IM_COL32(214, 206, 192, 255), it[i].what); x += text_size(df, fs, it[i].what).x + 30 * s; continue; }
@@ -1023,6 +1263,79 @@ static void tc_plate(ImDrawList *dl, float x, float y, float w, float h, float s
     ps5ui::text_mid(dl, df, fs, p0.x + (w - ts.x) * 0.5f, p1.y - 28 * s, IM_COL32(244, 236, 224, (int)(alpha * 255.0f)), up);
 }
 
+// ---- the loading card of a battle-mode fight with community fighters (versus_card.h) ----------------------------------
+// From the game's loading screen asking who fights until the fight itself begins: the page's picture, the fighters' pictures and names
+// (the same pictures Towers uses), and "LOADING". It takes no input.
+
+static long long g_vc_on = -1, g_vc_off = -1;
+
+static bool vs_card_tick()
+{
+    long long now = ui_now_ms();
+    int ids[4], n = 0;
+    if (versus_card_get(ids, &n)) {
+        if (g_vc_on < 0) {
+            g_vc_on = now;
+            ts_load();                  // the pictures are read once, at the first card (the loading itself has begun)
+            fp_ensure_atlas();
+        }
+        g_vc_off = -1;
+        return true;
+    }
+    if (g_vc_on >= 0) {
+        if (g_vc_off < 0) g_vc_off = now;
+        if (now - g_vc_off < 450) return true;
+        g_vc_on = g_vc_off = -1;
+    }
+    return false;
+}
+
+static bool vs_card_active() { return g_vc_on >= 0; }
+
+static void vs_card_draw(ImVec2 d)
+{
+    using namespace ps5ui;
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    ImDrawList *fg = ImGui::GetForegroundDrawList();
+    ImFont *df = display_font();
+    long long now = ui_now_ms();
+    float alpha = 1.0f;
+    if (g_vc_off >= 0) alpha = 1.0f - (float)(now - g_vc_off) / 450.0f;
+    else if (g_vc_on >= 0) alpha = fminf(1.0f, (float)(now - g_vc_on) / 250.0f);
+    if (alpha < 0.0f) alpha = 0.0f;
+    float s = fminf(d.x / 1280.0f, d.y / 720.0f), ox = (d.x - 1280.0f * s) * 0.5f, oy = (d.y - 720.0f * s) * 0.5f;
+    static int s_ids[4], s_n;
+    int ids[4], n = 0;
+    if (versus_card_get(ids, &n)) { memcpy(s_ids, ids, sizeof ids); s_n = n; }       // live; kept for the fade out
+    else { memcpy(ids, s_ids, sizeof ids); n = s_n; }
+    if (n < 2) return;
+    static const ImU32 edges[4] = { IM_COL32(80, 190, 255, 255), IM_COL32(255, 70, 70, 255), IM_COL32(255, 190, 40, 255), IM_COL32(214, 60, 255, 255) };
+    tb_backdrop(dl, d);
+    const char *head = "GET READY";
+    text_mid(dl, df, 30.0f * s, ox + 640 * s - text_size(df, 30.0f * s, head).x * 0.5f, oy + 70 * s, IM_COL32(255, 150, 40, 255), head);
+    float pw = n >= 4 ? 190.0f : n == 3 ? 226.0f : 270.0f, ph = 320.0f, gap = 18.0f, mid = n == 2 ? 150.0f : 0.0f;
+    float total = n * pw + (n - 1) * gap + (n == 2 ? mid - gap : 0.0f);
+    float x0 = 640.0f - total * 0.5f, y0 = 150.0f;
+    for (int i = 0; i < n; i++) {
+        char nm[64];
+        tw_fighter(ids[i], nm, sizeof nm);
+        float x = x0 + i * (pw + gap) + (n == 2 && i == 1 ? mid - gap : 0.0f);
+        tc_plate(dl, ox + x * s, oy + y0 * s, pw * s, ph * s, s, edges[i], ids[i], nm, 1.0f);
+    }
+    if (n == 2) {
+        float vx = x0 + pw + gap + (mid - gap) * 0.5f - gap * 0.5f + gap * 0.5f;
+        text_mid(dl, df, 78.0f * s, ox + (x0 + pw + (mid + gap) * 0.5f - gap * 0.5f) * s - text_size(df, 78.0f * s, "VS").x * 0.5f, oy + (y0 + ph * 0.5f) * s,
+                 IM_COL32(255, 150, 40, 255), "VS");
+        (void)vx;
+    }
+    int dots = (int)(now / 400) % 4;
+    char lt[16] = "LOADING";
+    for (int i = 0; i < dots; i++) strcat(lt, ".");
+    float lw = text_size(df, 34.0f * s, "LOADING...").x;
+    text_mid(dl, df, 34.0f * s, ox + 640 * s - lw * 0.5f, oy + 560 * s, IM_COL32(236, 228, 214, 255), lt);
+    if (alpha < 1.0f) fg->AddRectFilled(ImVec2(0, 0), d, IM_COL32(0, 0, 0, (int)((1.0f - alpha) * 255.0f)));
+}
+
 static void towers_card_draw(ImVec2 d)
 {
     using namespace ps5ui;
@@ -1088,7 +1401,7 @@ static void towers_card_draw(ImVec2 d)
     }
 
     // header
-    const char *mode = ffa ? "FREE FOR ALL" : v.team ? "TAG TEAM" : "SINGLE MAN";
+    const char *mode = ffa ? "FREE FOR ALL" : v.tower == TOWER_WEEKLY ? "THE WEEKLY" : v.team ? "TAG TEAM" : "SINGLE MAN";
     text_mid(dl, df, 22.0f * s, ox + 640 * s - text_size(df, 22.0f * s, mode).x * 0.5f, oy + 46 * s, IM_COL32(255, 150, 40, 255), mode);
     snprintf(a, sizeof a, "FLOOR %d", cf);
     float fw = text_size(df, 96.0f * s, a).x;

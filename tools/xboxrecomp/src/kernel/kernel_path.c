@@ -14,6 +14,7 @@
 
 #include "kernel.h"
 #include <stdio.h>
+__attribute__((weak)) void versus_card_path(const char *path);   /* [ps5 port] src/hooks/versus_card.c */
 #include <string.h>
 #include <ctype.h>
 
@@ -490,6 +491,7 @@ translate:
     if (g_xbox_path_hook)
         g_xbox_path_hook(xbox_path);
     fprintf(stderr, "  [PATH] %s\n", xbox_path);
+    if (versus_card_path) versus_card_path(xbox_path);   /* [ps5 port] the loading card of a battle-mode fight */
     xbox_AnchorNoteOpen(xbox_path);
     xbox_KernelTrail(8);
     fflush(stderr);
@@ -856,6 +858,7 @@ translate:
     /* The same line and the same notification as the Windows translator: the
      * unattended-run tooling reads one and times its input by the other. */
     fprintf(stderr, "  [PATH] %s\n", xbox_path);
+    if (versus_card_path) versus_card_path(xbox_path);   /* [ps5 port] the loading card of a battle-mode fight */
     xbox_AnchorNoteOpen(xbox_path);
     fflush(stderr);
     {

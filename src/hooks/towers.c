@@ -18,12 +18,14 @@
  * itself after a win; a lost or cleared run asks for its stats screen (towers_ui_take_request). */
 #include "towers.h"
 #include "towers_ai.h"
+#include "versus_card.h"       /* [ps5 port] the loading card of a battle-mode fight */
 #include "guest_call.h"
 #include "automatch.h"
 #include "fighter_banks.h"
 #include "new_fighter_places.h"
 #include "online_data.h"
 #include "towers_offline.h"
+#include "custom_music.h"      /* [ps5 port] custom music (mods/music): ticked from the frame hook */
 
 #define ACTORS          0x003B92E0u     /* the four fighter records (openworld.c, test_control.c) */
 #define STRIDE          0x12E8u
@@ -364,7 +366,7 @@ static int pool_of(int tower, int *pool, int max)
     const OnlineFighter *list;
     int n = online_fighters(&list), i, m = 0;
     for (i = 0; i < n && m < max; i++) pool[m++] = list[i].id;
-    if (tower == TOWER_FIVE_BOROUGHS || tower == TOWER_TEAM_COMMUNITY || g_start_ffa) {
+    if (tower == TOWER_FIVE_BOROUGHS || tower == TOWER_TEAM_COMMUNITY || tower == TOWER_WEEKLY || g_start_ffa) {      /* [update 49] the Weekly too */
         n = online_new_fighters(&list);
         for (i = 0; i < n && m < max; i++) pool[m++] = list[i].id;
         if (fighter_banks_ready())
@@ -560,15 +562,16 @@ static int ffa_opp(int floor, int k)
 /* Single Man: at most 100 floors, the top floor's boss kept (the saved run then holds just those 100) */
 static void single_shrink(void)
 {
+    int lim = g_run.tower == TOWER_WEEKLY ? 35 : SINGLE_FLOORS;
     int n = g_run.floors, last = n - 1, t;
-    if (n <= SINGLE_FLOORS) return;
-    t = g_run.roster[SINGLE_FLOORS - 1];
-    g_run.roster[SINGLE_FLOORS - 1] = g_run.roster[last];
+    if (n <= lim) return;
+    t = g_run.roster[lim - 1];
+    g_run.roster[lim - 1] = g_run.roster[last];
     g_run.roster[last] = t;
-    g_run.floors = SINGLE_FLOORS;
+    g_run.floors = lim;
     g_run.roster_n = 0;
     g_run.roster_hash = towers_roster_hash(g_run.roster, g_run.floors);
-    fprintf(stderr, "[TOWERS] Single Man: %d floors (%d fighters read)\n", SINGLE_FLOORS, n);
+    fprintf(stderr, "[TOWERS] Single Man: %d floors (%d fighters read)\n", lim, n);
 }
 
 /* the climb's length: 20 floors (fewer from a small pool), three opponents each, the top floor's boss kept */
@@ -669,7 +672,7 @@ static int start_run(int tower, int fighter, int skin, int fighter2, int skin2);
 int towers_start(int tower, int fighter, int skin)
 {
     if (fighter < 0) fighter = towers_random_fighter(tower, -1);     /* [ps5 port] RANDOM */
-    if (tower != TOWER_UPTOWN && tower != TOWER_FIVE_BOROUGHS) return 0;
+    if (tower != TOWER_UPTOWN && tower != TOWER_FIVE_BOROUGHS && tower != TOWER_WEEKLY) return 0;
     return start_run(tower, fighter, skin, -1, 0);
 }
 
@@ -713,6 +716,11 @@ static int start_run(int tower, int fighter, int skin, int fighter2, int skin2)
     }
     n = pool_of(tower, pool, TOWER_MAX_ROSTER);
     vn = venues_of(venues, TOWER_MAX_VENUES);
+    if (tower == TOWER_WEEKLY) {        /* [update 46] the Weekly: the game's own venues */
+        int k, m = 0;
+        for (k = 0; k < vn; k++) if (venues[k] < TOWER_FIRST_COMMUNITY_VENUE) venues[m++] = venues[k];
+        vn = m;
+    }
     if (g_start_ffa) {      /* four fighters: no one-on-one-only venue */
         int k, m = 0;
         for (k = 0; k < vn; k++) if (towers_team_venue_ok(tower, venues[k])) venues[m++] = venues[k];
@@ -732,13 +740,18 @@ static int start_run(int tower, int fighter, int skin, int fighter2, int skin2)
             net_end(&g_saved[tower - 1], "new");
     }
     if (!(team ? towers_new_team_run(&g_run, tower, online ? seed : new_seed(), fighter, skin, fighter2, skin2, pool, n, venues, vn)
-               : towers_new_run(&g_run, tower, online ? seed : new_seed(), fighter, skin, pool, n, venues, vn))) {
+               : towers_new_run(&g_run, tower, tower == TOWER_WEEKLY ? towers_weekly_seed_now() : (online ? seed : new_seed()), fighter, skin, pool, n, venues, vn))) {
         unlock();
         fprintf(stderr, "[TOWERS] %s: no run (%d fighters, %d venues read)\n", towers_name(tower), n, vn);
         return 0;
     }
     g_run.started = (long long)time(NULL);
-    g_run.mods = g_start_mods & TOWER_MOD_ALL;
+    g_run.mods = tower == TOWER_WEEKLY ? 0 : (g_start_mods & TOWER_MOD_ALL);
+    if (tower == TOWER_WEEKLY) {        /* [update 46] the week's twist; its health and power come with the floor rules */
+        towers_weekly_setup(&g_run, (long long)time(NULL));
+        fprintf(stderr, "[TOWERS] THE WEEKLY %s: twist %s, CPU health x%.2f, CPU power x%.2f\n", g_run.week, towers_twist_title(g_run.twist),
+                towers_weekly_health(g_run.seed), towers_weekly_power(g_run.seed));
+    }
     if ((g_run.mods & TOWER_MOD_ONEVENUE) && g_run.venue_n > 1) {     /* one venue for every floor */
         int pick = g_run.venues[g_run.seed % (uint32_t)g_run.venue_n], k;
         for (k = 0; k < g_run.venue_n; k++) if (g_start_venue >= 0 && g_run.venues[k] == g_start_venue) pick = g_start_venue;
@@ -1585,6 +1598,8 @@ static int actors_up(void)
 void towers_frame(void)
 {
     volume_frame();
+    versus_card_frame();            /* [ps5 port] ends the loading card when the fight is live */
+    custom_music_frame();           /* [ps5 port] custom music: mods/music in rotation with the game's soundtrack */
     static unsigned calls, last_step_seen;
     static unsigned long long fb_since;
     ULONGLONG now;

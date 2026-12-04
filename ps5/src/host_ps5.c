@@ -136,6 +136,84 @@ static void SDLCALL pad_update(void *userdata)
     }
     p->dead = 0;
     b = d.buttons;
+    {   /* [ps5 port] custom music: Touchpad skips to the next song, in a fight, in the menus, with the cheat menu open */
+        extern void custom_music_skip(void);
+        static const void *tp_pad[8];
+        static unsigned char tp_down[8];
+        static long long tp_last[8];
+        int k, at = -1;
+        for (k = 0; k < 8; k++) { if (tp_pad[k] == p) { at = k; break; } if (!tp_pad[k] && at < 0) at = k; }
+        if (at >= 0) {
+            tp_pad[at] = p;
+            if ((b & PAD_TOUCHPAD) && !tp_down[at]) {      /* a double press: two within 0.45 s, so a stray press does nothing */
+                struct timespec ts;
+                long long ms;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+                if (tp_last[at] && ms - tp_last[at] <= 450) {
+                    tp_last[at] = 0;
+                    fprintf(stderr, "[PAD] touchpad double press: next song\n");
+                    custom_music_skip();
+                } else {
+                    tp_last[at] = ms;
+                }
+            }
+            tp_down[at] = (b & PAD_TOUCHPAD) != 0;
+        }
+    }
+    {   /* [ps5 port] character select screens: L2 top, R2 end, R1 middle, L1 random. The D-pad taps are sent from here, fast, while the cursor is on a select screen. */
+        extern int fighter_banks_on_select_grid(void);
+        extern int new_fighters_grid_cells(void);
+        extern int xbox_HostInputUiActive(void);
+        static struct { const void *pad; unsigned char l1, r1, l2, r2; int seg, left, pressed; unsigned mask[3]; int cnt[3]; long long t; } sc[8];
+        static unsigned rng = 2463534242u;
+        const unsigned HOLD_MS = 22;            /* a tap's length, and the gap after it */
+        int k, at = -1;
+        struct timespec ts;
+        long long ms;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        for (k = 0; k < 8; k++) { if (sc[k].pad == p) { at = k; break; } if (!sc[k].pad && at < 0) at = k; }
+        if (at >= 0) {
+            unsigned char l1 = (b & PAD_L1) != 0, r1 = (b & PAD_R1) != 0, l2 = (b & 0x100u) != 0 || d.l2 > 200, r2 = (b & 0x200u) != 0 || d.r2 > 200;
+            int on = fighter_banks_on_select_grid() && !xbox_HostInputUiActive();
+            if (!sc[at].pad) { sc[at].seg = 3; }
+            sc[at].pad = p;
+            if (!on) { sc[at].seg = 3; sc[at].pressed = 0; }
+            else if (sc[at].seg >= 3 && ((l2 && !sc[at].l2) || (r2 && !sc[at].r2))) {       /* only L2 and R2 */
+                int cells = new_fighters_grid_cells(), rows = (cells + 3) / 4, top = rows + rows / 2 + 6, i;
+                const char *what = l2 ? "L2 top" : r2 ? "R2 end" : r1 ? "R1 middle" : "L1 random";
+                for (i = 0; i < 3; i++) { sc[at].mask[i] = 0; sc[at].cnt[i] = 0; }
+                if (rows < 1) rows = 1;
+                rng ^= (unsigned)ms * 2654435761u; rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                if (l2) { sc[at].mask[0] = PAD_UP; sc[at].cnt[0] = top; }
+                else if (r2) { sc[at].mask[0] = PAD_DOWN; sc[at].cnt[0] = top; }
+                else if (r1) { sc[at].mask[0] = PAD_UP; sc[at].cnt[0] = top; sc[at].mask[1] = PAD_DOWN; sc[at].cnt[1] = rows / 2; }
+                else { sc[at].mask[0] = PAD_UP; sc[at].cnt[0] = top; sc[at].mask[1] = PAD_DOWN; sc[at].cnt[1] = (int)(rng % (unsigned)rows);
+                       sc[at].mask[2] = PAD_RIGHT; sc[at].cnt[2] = (int)((rng >> 8) % 4u); }
+                sc[at].seg = 0; sc[at].pressed = 0; sc[at].t = ms;
+                while (sc[at].seg < 3 && sc[at].cnt[sc[at].seg] <= 0) sc[at].seg++;
+                fprintf(stderr, "[GRID] shortcut %s: %d cells, %d rows; taps %d/%d/%d\n", what, cells, rows, sc[at].cnt[0], sc[at].cnt[1], sc[at].cnt[2]);
+            }
+            sc[at].l1 = l1; sc[at].r1 = r1; sc[at].l2 = l2; sc[at].r2 = r2;
+            if (sc[at].seg < 3 && (b & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {       /* the player moved the cursor: the jump stops */
+                sc[at].seg = 3; sc[at].pressed = 0;
+            }
+            if (sc[at].seg < 3) {
+                b &= ~(unsigned)(PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT);       /* the taps replace the D-pad while they run */
+                if (ms - sc[at].t >= HOLD_MS) {
+                    sc[at].t = ms;
+                    if (sc[at].pressed) {
+                        sc[at].pressed = 0;
+                        if (--sc[at].cnt[sc[at].seg] <= 0) { do sc[at].seg++; while (sc[at].seg < 3 && sc[at].cnt[sc[at].seg] <= 0); }
+                    } else {
+                        sc[at].pressed = 1;
+                    }
+                }
+                if (sc[at].seg < 3 && sc[at].pressed) b |= sc[at].mask[sc[at].seg];
+            }
+        }
+    }
     SDL_SetJoystickVirtualButton(p->joy, SDL_GAMEPAD_BUTTON_SOUTH, (b & PAD_CROSS) != 0);
     SDL_SetJoystickVirtualButton(p->joy, SDL_GAMEPAD_BUTTON_EAST, (b & PAD_CIRCLE) != 0);
     SDL_SetJoystickVirtualButton(p->joy, SDL_GAMEPAD_BUTTON_WEST, (b & PAD_SQUARE) != 0);

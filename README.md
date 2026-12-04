@@ -100,3 +100,8 @@ ADDED WATCH MODE IN THE GAME MENU PRESS L3+R3 TO OPEN MENU AND TOGGLE WATCH MODE
 The code from DefJamFFNY-recomp and this port is under the [MIT License](LICENSE). xboxrecomp keeps its own licenses (see [tools/xboxrecomp](tools/xboxrecomp)). MihawkGen is GPL-3.0, so the PS5 app, which includes it, is shared under GPL-3.0 with this source. None of these licenses cover the game or its artwork.
 
 *An unofficial fan project, not affiliated with or endorsed by Electronic Arts, AKI, Def Jam Recordings, Microsoft or Sony. No game files are included.*
+
+## Credits
+Designed by **Deeaye** (Deeaye5700) with **Claude** (Anthropic). Claude wrote the code, but it was built under Deeaye's direction:
+the plan, the testing on a real PS5, and the attention to detail all came from him.
+Special thanks to **Elripalda** and **sweeax-exe**: this port would not be possible without them. See [CREDITS.md](CREDITS.md).
