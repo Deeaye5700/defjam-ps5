@@ -93,7 +93,7 @@ ADDED WATCH MODE IN THE GAME MENU PRESS L3+R3 TO OPEN MENU AND TOGGLE WATCH MODE
 - **[Nazky](https://github.com/Nazky)**: [ps5-plume-triangle](https://github.com/Nazky/ps5-plume-triangle), the PS5 Vulkan app setup this builds on
 - **[ps5-payload-dev](https://github.com/ps5-payload-dev)**: the PS5 payload SDK
 - [SDL3](https://github.com/libsdl-org/SDL), [Dear ImGui](https://github.com/ocornut/imgui), [glslang](https://github.com/KhronosGroup/glslang), [stb](https://github.com/nothings/stb), and the [Bebas Neue](https://fonts.google.com/specimen/Bebas+Neue) and [Oswald](https://fonts.google.com/specimen/Oswald) fonts
-- WATCH MODE, TEAM FIX , CUSTOM CHARS ADDED BY DEEAYE 
+- WATCH MODE, TEAM FIX , CUSTOM CHARS ADDED BY DEEAYE -BASED OFF SWEAAX ONLINE TOWERS FROM FFNY ONLINE THANKS SWEAAX !
 - Thanks to everyone who played the test builds
 
 ## License
@@ -102,5 +102,7 @@ The code from DefJamFFNY-recomp and this port is under the [MIT License](LICENSE
 *An unofficial fan project, not affiliated with or endorsed by Electronic Arts, AKI, Def Jam Recordings, Microsoft or Sony. No game files are included.*
 
 ## Credits
+ -BASED OFF SWEAAX ONLINE TOWERS FROM FFNY ONLINE
+ 
 Designed by **Deeaye** (Deeaye5700). It was built under his direction: the plan, the testing on a real PS5, and the attention to detail all came from him.
 Special thanks to **Elripalda** and **Sweeax**: this port would not be possible without them. See [CREDITS.md](CREDITS.md).
